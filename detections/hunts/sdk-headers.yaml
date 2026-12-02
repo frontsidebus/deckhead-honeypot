@@ -1,0 +1,29 @@
+id: sdk-headers
+title: LLM and MCP SDK request headers
+description: >-
+  Requests carrying headers that only the generated LLM client SDKs (x-stainless-*) or MCP
+  clients (mcp-session-id, mcp-protocol-version) set. Unlike the user agent, callers rarely
+  think to strip these.
+index: deckhead-decoy
+query: >-
+  http.request.headers.x-stainless-lang:* OR http.request.headers.x-stainless-package-version:*
+  OR http.request.headers.x-stainless-runtime:* OR http.request.headers.mcp-session-id:* OR
+  http.request.headers.mcp-protocol-version:*
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - persona
+  - url.path
+  - http.request.header_names
+  - user_agent.original
+group_by:
+  - src_ip
+  - persona
+signal: sdk_headers
+references:
+  - https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle
+  - https://github.com/ThreatDefence/agentic-attack-detections
+false_positives:
+  - Any application built on the vendor SDKs, including benign ones pointed at the wrong host.

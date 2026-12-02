@@ -1,0 +1,429 @@
+# Vector on a Deckhead sensor: tail three NDJSON logs, normalise the four
+# contract fields (ARCHITECTURE.md section 5) and ship gzipped NDJSON to the
+# raw bucket (section 4). Nothing else leaves the sensor.
+#
+# ${SENSOR_ID}, ${RAW_BUCKET} and ${AWS_REGION} are filled from the container
+# environment. Vector 0.62 only does that when started with
+# VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION=true (compose.yaml sets it).
+# The flag guards against secrets or attacker-set variables leaking into the
+# configuration; this container's environment holds those three names, the
+# metadata endpoint and nothing secret.
+#
+# Check (the unit tests expect SENSOR_ID=do-nyc3-01):
+#   vector validate --no-environment vector.yaml
+#   vector test vector.yaml
+
+data_dir: /var/lib/vector
+
+# The event time lives in `_ts` (a real timestamp) so that `date=%F` in the
+# S3 key is the event's UTC date. `timestamp` is the contract field: a fixed
+# format string. `_ts` is stripped by the sinks.
+log_schema:
+  timestamp_key: _ts
+
+api:
+  enabled: true
+  address: 127.0.0.1:8686
+
+# Fingerprints are the checksum of a file's first line, not device and inode.
+# With device_and_inode Vector keeps the old read offset when a file is
+# truncated in place, and when a new file gets the inode of one deleted in the
+# last minute; in both cases it silently skips data until the file is longer
+# than that offset. Every line here carries a microsecond timestamp, so first
+# lines do not repeat. Cowrie and the decoy rotate by renaming; Suricata
+# starts a new eve-<date>-<hour>.json every hour (suricata/deckhead.yaml).
+sources:
+  cowrie_file:
+    type: file
+    include:
+      - /var/log/deckhead/cowrie/cowrie.json
+    read_from: beginning
+    ignore_older_secs: 604800
+    max_line_bytes: 1048576
+    fingerprint:
+      strategy: checksum
+
+  decoy_file:
+    type: file
+    include:
+      - /var/log/deckhead/decoy/events.json
+    read_from: beginning
+    ignore_older_secs: 604800
+    max_line_bytes: 1048576
+    fingerprint:
+      strategy: checksum
+
+  suricata_file:
+    type: file
+    include:
+      - /var/log/deckhead/suricata/eve-*.json
+    read_from: beginning
+    ignore_older_secs: 604800
+    max_line_bytes: 1048576
+    fingerprint:
+      strategy: checksum
+
+transforms:
+  cowrie_normalise:
+    type: remap
+    inputs:
+      - cowrie_file
+    drop_on_error: true
+    drop_on_abort: true
+    reroute_dropped: true
+    source: |
+      parsed, err = parse_json(.message)
+      if err != null || !is_object(parsed) {
+        abort
+      }
+      . = object!(parsed)
+
+      # Cowrie writes RFC 3339 UTC with microseconds.
+      ts = now()
+      if is_string(.timestamp) {
+        ts = parse_timestamp(.timestamp, format: "%+") ?? now()
+      }
+      ._ts = ts
+      .timestamp = format_timestamp!(ts, format: "%Y-%m-%dT%H:%M:%S%.6fZ")
+
+      .sensor = "${SENSOR_ID}"
+      .log_type = "cowrie"
+      if !is_string(.src_ip) || .src_ip == "" {
+        .src_ip = "0.0.0.0"
+      }
+  decoy_normalise:
+    type: remap
+    inputs:
+      - decoy_file
+    drop_on_error: true
+    drop_on_abort: true
+    reroute_dropped: true
+    source: |
+      parsed, err = parse_json(.message)
+      if err != null || !is_object(parsed) {
+        abort
+      }
+      . = object!(parsed)
+
+      # The decoy writes RFC 3339.
+      ts = now()
+      if is_string(.timestamp) {
+        ts = parse_timestamp(.timestamp, format: "%+") ?? now()
+      }
+      ._ts = ts
+      .timestamp = format_timestamp!(ts, format: "%Y-%m-%dT%H:%M:%S%.6fZ")
+
+      .sensor = "${SENSOR_ID}"
+      .log_type = "decoy"
+      if !is_string(.src_ip) || .src_ip == "" {
+        .src_ip = "0.0.0.0"
+      }
+  suricata_normalise:
+    type: remap
+    inputs:
+      - suricata_file
+    drop_on_error: true
+    drop_on_abort: true
+    reroute_dropped: true
+    source: |
+      parsed, err = parse_json(.message)
+      if err != null || !is_object(parsed) {
+        abort
+      }
+      . = object!(parsed)
+
+      # Suricata writes 2026-11-22T12:00:00.123456+0000 (no colon in the offset).
+      ts = now()
+      if is_string(.timestamp) {
+        ts = parse_timestamp(.timestamp, format: "%Y-%m-%dT%H:%M:%S%.f%z") ?? now()
+      }
+      ._ts = ts
+      .timestamp = format_timestamp!(ts, format: "%Y-%m-%dT%H:%M:%S%.6fZ")
+
+      .sensor = "${SENSOR_ID}"
+      .log_type = "suricata"
+      # Engine-level events (stats, some anomalies) carry no address.
+      if !is_string(.src_ip) || .src_ip == "" {
+        .src_ip = "0.0.0.0"
+      }
+
+sinks:
+  # Lines that are not a JSON object end here. Vector counts them
+  # (component_received_events_total for this sink) and reports the running
+  # total in its own log; they are not shipped.
+  unparseable:
+    type: blackhole
+    inputs:
+      - cowrie_normalise.dropped
+      - decoy_normalise.dropped
+      - suricata_normalise.dropped
+    print_interval_secs: 3600
+    acknowledgements:
+      enabled: false
+
+  cowrie_s3:
+    type: aws_s3
+    inputs:
+      - cowrie_normalise
+    bucket: "${RAW_BUCKET}"
+    region: "${AWS_REGION}"
+    key_prefix: "raw/cowrie/${SENSOR_ID}/date=%F/"
+    filename_time_format: "%s"
+    filename_append_uuid: true
+    filename_extension: json.gz
+    compression: gzip
+    content_type: application/x-ndjson
+    encoding:
+      codec: json
+      except_fields:
+        - _ts
+    framing:
+      method: newline_delimited
+    batch:
+      timeout_secs: 60
+      max_bytes: 10485760
+    buffer:
+      type: disk
+      max_size: 536870912
+      when_full: block
+    acknowledgements:
+      enabled: true
+    request:
+      retry_attempts: 1000000
+      retry_max_duration_secs: 300
+    # The sensor role can only PutObject; the healthcheck needs HeadBucket.
+    healthcheck:
+      enabled: false
+    # No static credentials and no credentials file: the default AWS chain
+    # ends at the instance-metadata provider, which compose.yaml points at
+    # deckhead-signer.service (aws_signing_helper serve, 127.0.0.1:9911).
+    # Those credentials carry an expiry, so the SDK refreshes them itself.
+    # `auth.credentials_file` was tried and rejected: Vector 0.62 reads the
+    # file once and keeps signing with the first key after it has expired.
+    auth:
+      load_timeout_secs: 10
+      imds:
+        max_attempts: 5
+        connect_timeout_seconds: 2
+        read_timeout_seconds: 5
+
+  decoy_s3:
+    type: aws_s3
+    inputs:
+      - decoy_normalise
+    bucket: "${RAW_BUCKET}"
+    region: "${AWS_REGION}"
+    key_prefix: "raw/decoy/${SENSOR_ID}/date=%F/"
+    filename_time_format: "%s"
+    filename_append_uuid: true
+    filename_extension: json.gz
+    compression: gzip
+    content_type: application/x-ndjson
+    encoding:
+      codec: json
+      except_fields:
+        - _ts
+    framing:
+      method: newline_delimited
+    batch:
+      timeout_secs: 60
+      max_bytes: 10485760
+    buffer:
+      type: disk
+      max_size: 536870912
+      when_full: block
+    acknowledgements:
+      enabled: true
+    request:
+      retry_attempts: 1000000
+      retry_max_duration_secs: 300
+    # The sensor role can only PutObject; the healthcheck needs HeadBucket.
+    healthcheck:
+      enabled: false
+    # No static credentials and no credentials file: the default AWS chain
+    # ends at the instance-metadata provider, which compose.yaml points at
+    # deckhead-signer.service (aws_signing_helper serve, 127.0.0.1:9911).
+    # Those credentials carry an expiry, so the SDK refreshes them itself.
+    # `auth.credentials_file` was tried and rejected: Vector 0.62 reads the
+    # file once and keeps signing with the first key after it has expired.
+    auth:
+      load_timeout_secs: 10
+      imds:
+        max_attempts: 5
+        connect_timeout_seconds: 2
+        read_timeout_seconds: 5
+
+  suricata_s3:
+    type: aws_s3
+    inputs:
+      - suricata_normalise
+    bucket: "${RAW_BUCKET}"
+    region: "${AWS_REGION}"
+    key_prefix: "raw/suricata/${SENSOR_ID}/date=%F/"
+    filename_time_format: "%s"
+    filename_append_uuid: true
+    filename_extension: json.gz
+    compression: gzip
+    content_type: application/x-ndjson
+    encoding:
+      codec: json
+      except_fields:
+        - _ts
+    framing:
+      method: newline_delimited
+    batch:
+      timeout_secs: 60
+      max_bytes: 10485760
+    buffer:
+      type: disk
+      max_size: 536870912
+      when_full: block
+    acknowledgements:
+      enabled: true
+    request:
+      retry_attempts: 1000000
+      retry_max_duration_secs: 300
+    # The sensor role can only PutObject; the healthcheck needs HeadBucket.
+    healthcheck:
+      enabled: false
+    # No static credentials and no credentials file: the default AWS chain
+    # ends at the instance-metadata provider, which compose.yaml points at
+    # deckhead-signer.service (aws_signing_helper serve, 127.0.0.1:9911).
+    # Those credentials carry an expiry, so the SDK refreshes them itself.
+    # `auth.credentials_file` was tried and rejected: Vector 0.62 reads the
+    # file once and keeps signing with the first key after it has expired.
+    auth:
+      load_timeout_secs: 10
+      imds:
+        max_attempts: 5
+        connect_timeout_seconds: 2
+        read_timeout_seconds: 5
+
+tests:
+  - name: cowrie event is normalised
+    inputs:
+      - insert_at: cowrie_normalise
+        type: log
+        log_fields:
+          message: '{"eventid":"cowrie.login.success","username":"deploy","password":"x","message":"login attempt","sensor":"0f3c2a","timestamp":"2026-11-22T12:00:00.123456Z","src_ip":"198.51.100.7","session":"a1b2c3"}'
+    outputs:
+      - extract_from: cowrie_normalise
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.timestamp, "2026-11-22T12:00:00.123456Z")
+              assert_eq!(.sensor, "do-nyc3-01")
+              assert_eq!(.log_type, "cowrie")
+              assert_eq!(.src_ip, "198.51.100.7")
+              assert_eq!(.eventid, "cowrie.login.success")
+              assert_eq!(.message, "login attempt")
+              assert_eq!(format_timestamp!(._ts, format: "%F"), "2026-11-22")
+              assert!(!exists(.file))
+              assert!(!exists(.host))
+              assert!(!exists(.source_type))
+
+  - name: decoy event keeps nested groups and gets microsecond timestamp
+    inputs:
+      - insert_at: decoy_normalise
+        type: log
+        log_fields:
+          message: '{"timestamp":"2026-11-22T23:59:59.5+00:00","sensor":"do-nyc3-01","log_type":"decoy","event":{"kind":"http","id":"e1"},"src_ip":"203.0.113.9","src_port":40000,"dst_port":443,"tls":true,"http":{"request":{"method":"GET"}},"bait":{"served":["web.env.cred"]}}'
+    outputs:
+      - extract_from: decoy_normalise
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.timestamp, "2026-11-22T23:59:59.500000Z")
+              assert_eq!(.sensor, "do-nyc3-01")
+              assert_eq!(.log_type, "decoy")
+              assert_eq!(.src_ip, "203.0.113.9")
+              assert_eq!(.event.kind, "http")
+              assert_eq!(.http.request.method, "GET")
+              assert_eq!(.bait.served, ["web.env.cred"])
+
+  - name: suricata native timestamp becomes RFC 3339 UTC
+    inputs:
+      - insert_at: suricata_normalise
+        type: log
+        log_fields:
+          message: '{"timestamp":"2026-11-22T12:00:00.123456+0000","flow_id":1192826321986288,"event_type":"tls","src_ip":"198.51.100.20","src_port":51000,"dest_ip":"192.0.2.1","dest_port":443,"proto":"TCP","community_id":"1:idYeV8J77xqkKad/JG94Ca1nwdk=","tls":{"sni":"example.test","version":"TLS 1.3","ja3":{"hash":"abc"},"ja4":"t13d1516h2_8daaf6152771_02713d6af862"}}'
+    outputs:
+      - extract_from: suricata_normalise
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.timestamp, "2026-11-22T12:00:00.123456Z")
+              assert_eq!(.sensor, "do-nyc3-01")
+              assert_eq!(.log_type, "suricata")
+              assert_eq!(.src_ip, "198.51.100.20")
+              assert_eq!(.tls.ja4, "t13d1516h2_8daaf6152771_02713d6af862")
+              assert_eq!(.community_id, "1:idYeV8J77xqkKad/JG94Ca1nwdk=")
+
+  - name: suricata timestamp with a non-UTC offset is converted
+    inputs:
+      - insert_at: suricata_normalise
+        type: log
+        log_fields:
+          message: '{"timestamp":"2026-11-22T23:30:00.000001-0600","event_type":"flow","src_ip":"198.51.100.20"}'
+    outputs:
+      - extract_from: suricata_normalise
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.timestamp, "2026-11-23T05:30:00.000001Z")
+              assert_eq!(format_timestamp!(._ts, format: "%F"), "2026-11-23")
+
+  - name: suricata event without an address gets a placeholder src_ip
+    inputs:
+      - insert_at: suricata_normalise
+        type: log
+        log_fields:
+          message: '{"timestamp":"2026-11-22T12:00:00.000000+0000","event_type":"stats","stats":{"uptime":60}}'
+    outputs:
+      - extract_from: suricata_normalise
+        conditions:
+          - type: vrl
+            source: |
+              assert_eq!(.src_ip, "0.0.0.0")
+              assert_eq!(.event_type, "stats")
+
+  - name: event with a missing or broken timestamp still gets one
+    inputs:
+      - insert_at: cowrie_normalise
+        type: log
+        log_fields:
+          message: '{"eventid":"cowrie.session.connect","timestamp":"not a time","src_ip":"198.51.100.7"}'
+    outputs:
+      - extract_from: cowrie_normalise
+        conditions:
+          - type: vrl
+            source: |
+              assert!(match(string!(.timestamp), r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z'))
+              assert_eq!(.eventid, "cowrie.session.connect")
+
+  - name: unparseable cowrie line is dropped, not shipped
+    inputs:
+      - insert_at: cowrie_normalise
+        type: log
+        log_fields:
+          message: 'Traceback (most recent call last): not json'
+    no_outputs_from:
+      - cowrie_normalise
+
+  - name: JSON that is not an object is dropped
+    inputs:
+      - insert_at: decoy_normalise
+        type: log
+        log_fields:
+          message: '["an","array"]'
+    no_outputs_from:
+      - decoy_normalise
+
+  - name: truncated suricata line is dropped
+    inputs:
+      - insert_at: suricata_normalise
+        type: log
+        log_fields:
+          message: '{"timestamp":"2026-11-22T12:00:00.123456+0000","event_type":"ht'
+    no_outputs_from:
+      - suricata_normalise

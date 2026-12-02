@@ -1,0 +1,16 @@
+# Site patterns for scripts/check-sanitized.sh. Copy this file to <repo>/.sanitize-patterns
+# (it must stay untracked: add ".sanitize-patterns" to .gitignore; the check refuses to run
+# if git tracks it) and replace the examples with the real values.
+#
+# One Python regular expression per line, matched case-insensitively against every line of
+# every checked file. Blank lines and lines starting with # are ignored. A hit is reported
+# as path:line and the number of the pattern; the pattern and the matched text are never
+# printed. In CI the same patterns come from a secret, joined with "|", in
+# DECKHEAD_FORBIDDEN_REGEX.
+#
+# The real DNS zone and anything under it:
+(^|[^a-z0-9-])([a-z0-9-]+\.)*example-real-zone\.invalid
+# The AWS account id:
+(^|[^0-9])000000000001([^0-9]|$)
+# Operator names, hostnames, key-pair names, the Pocket ID host:
+\bexample-operator\b

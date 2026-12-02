@@ -1,0 +1,11 @@
+# Copy to backend.hcl (git-ignored). Values come from the bootstrap stack:
+#   terraform -chdir=../../bootstrap output backend_config
+# The key must stay fleet/terraform.tfstate: the CI roles are scoped to it.
+bucket       = "deckhead-tfstate-ACCOUNT_ID"
+key          = "fleet/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true
+# Must be the key ARN, not the alias: the state bucket policy rejects writes
+# encrypted with anything else.
+kms_key_id = "arn:aws:kms:us-east-1:ACCOUNT_ID:key/KEY_ID"

@@ -1,0 +1,31 @@
+# Copy to terraform.tfvars (git-ignored) and adjust. In CI these come from
+# repository variables (TF_VAR_zone and so on).
+
+# Required. The real zone must never be committed.
+zone              = "example.test"
+id_host           = "id.example.test"
+letsencrypt_email = "ops@example.test"
+
+# console_label = "deckhead"          # console at deckhead.example.test
+# grafana_label = "deckhead-grafana"  # grafana at deckhead-grafana.example.test
+# console_group = "deckhead-console"
+# grafana_group = "deckhead-grafana"
+
+# Set once the zone is on Cloudflare (terraform/stacks/zone output zone_id).
+# Needs CLOUDFLARE_API_TOKEN in the environment.
+# cloudflare_zone_id = "0123456789abcdef0123456789abcdef"
+
+# Keep in step with the fleet stack.
+# sensor_ids = ["do-nyc3-01", "li-us-east-01"]
+
+# region             = "us-east-1"
+# raw_lock_days      = 30    # cannot be shortened for objects already written
+# raw_retention_days = 365
+# raw_size_alarm_gb  = 50
+# alarm_email        = "ops@example.test"
+# silence_alarm_hours = { cowrie = 3, decoy = 12, suricata = 3 }
+
+# instance_type     = "t3.medium"
+# data_volume_gb    = 40
+# web_ingress_cidrs = ["0.0.0.0/0"]  # http-01 needs port 80 open
+# enable_flow_logs  = true

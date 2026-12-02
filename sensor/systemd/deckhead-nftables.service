@@ -1,0 +1,19 @@
+[Unit]
+Description=Deckhead host firewall (table inet deckhead)
+Documentation=file:/opt/deckhead/sensor/README.md
+DefaultDependencies=no
+Wants=network-pre.target
+Before=network-pre.target docker.service shutdown.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/deckhead/deckhead.nft
+ExecStart=/usr/sbin/nft -f /etc/deckhead/deckhead-local.nft
+ExecReload=/usr/sbin/nft -f /etc/deckhead/deckhead.nft
+ExecReload=/usr/sbin/nft -f /etc/deckhead/deckhead-local.nft
+# No ExecStop: stopping the unit must not open the host.
+
+[Install]
+WantedBy=sysinit.target

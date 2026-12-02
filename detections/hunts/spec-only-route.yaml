@@ -1,0 +1,27 @@
+id: spec-only-route
+title: Routes followed from the API description
+description: >-
+  Hits on routes that exist only in the served OpenAPI or discovery document and are linked from
+  nowhere else. The client fetched the description, parsed it and chose a route from it. Also
+  matches llm.tags.model: a model name that exists only in the decoy's model list, sent back in a
+  chat, generate, show or pull request. A script that tries every listed model trips it too.
+index: deckhead-decoy
+query: >-
+  bait.kind:spec_route
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - http.request.method
+  - url.path
+  - http.response.status_code
+  - bait.used
+  - user_agent.original
+signal: spec_route_follow
+references:
+  - https://arxiv.org/abs/2605.21956
+  - https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex
+false_positives:
+  - API scanners that import an OpenAPI document and request every operation in it.
+  - Wordlists that happen to contain the route name.

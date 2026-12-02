@@ -1,0 +1,50 @@
+# Quickwit index for Cowrie events (ARCHITECTURE.md 5.2): Cowrie's native JSON plus
+# sensor, log_type and an RFC 3339 timestamp from Vector. Dynamic mode; see deckhead-decoy.yaml.
+# deploy.sh rewrites retention.period from RETENTION_DAYS; "180 days" is the default.
+version: 0.7
+index_id: deckhead-cowrie
+
+doc_mapping:
+  mode: dynamic
+  timestamp_field: timestamp
+  tag_fields: [sensor]
+  index_field_presence: true
+  field_mappings:
+    - name: timestamp
+      type: datetime
+      input_formats: [rfc3339]
+      output_format: rfc3339
+      fast: true
+      fast_precision: milliseconds
+    - { name: sensor,   type: text, tokenizer: raw, fast: true }
+    - { name: log_type, type: text, tokenizer: raw, fast: true }
+    - { name: src_ip,   type: text, tokenizer: raw, fast: true }
+    - { name: src_port, type: i64, fast: true }
+    - { name: dst_ip,   type: text, tokenizer: raw, fast: true }
+    - { name: dst_port, type: i64, fast: true }
+    - { name: protocol, type: text, tokenizer: raw, fast: true }
+    - { name: eventid,  type: text, tokenizer: raw, fast: true }
+    - { name: session,  type: text, tokenizer: raw, fast: true }
+    - { name: username, type: text, tokenizer: raw, fast: true }
+    - { name: password, type: text, tokenizer: raw, fast: true }
+    # SSH client version banner
+    - { name: version,  type: text, tokenizer: raw, fast: true }
+    - { name: hassh,    type: text, tokenizer: raw, fast: true }
+    - { name: shasum,   type: text, tokenizer: raw, fast: true }
+    # Cowrie's own "duration" is a float in some events and a string in others, so it stays
+    # dynamic; Vector adds the numeric duration_ms.
+    - { name: duration_ms, type: f64, fast: true }
+    # tokenized for search, whole command line kept for terms aggregations
+    - { name: input,   type: text, tokenizer: default, record: position, fast: { normalizer: raw } }
+    - { name: message, type: text, tokenizer: default, record: position }
+    - { name: url,     type: text, tokenizer: default, record: position }
+
+indexing_settings:
+  commit_timeout_secs: 30
+
+search_settings:
+  default_search_fields: [input, message, username]
+
+retention:
+  period: 180 days
+  schedule: daily

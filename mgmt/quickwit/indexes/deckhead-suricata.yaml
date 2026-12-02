@@ -1,0 +1,75 @@
+# Quickwit index for Suricata EVE events (ARCHITECTURE.md 5.2): native EVE JSON plus
+# sensor, log_type and an RFC 3339 timestamp from Vector. Dynamic mode; see deckhead-decoy.yaml.
+# deploy.sh rewrites retention.period from RETENTION_DAYS; "180 days" is the default.
+version: 0.7
+index_id: deckhead-suricata
+
+doc_mapping:
+  mode: dynamic
+  timestamp_field: timestamp
+  tag_fields: [sensor]
+  index_field_presence: true
+  field_mappings:
+    - name: timestamp
+      type: datetime
+      input_formats: [rfc3339]
+      output_format: rfc3339
+      fast: true
+      fast_precision: milliseconds
+    - { name: sensor,   type: text, tokenizer: raw, fast: true }
+    - { name: log_type, type: text, tokenizer: raw, fast: true }
+    - { name: src_ip,   type: text, tokenizer: raw, fast: true }
+    - { name: src_port, type: i64, fast: true }
+    - { name: dest_ip,   type: text, tokenizer: raw, fast: true }
+    - { name: dest_port, type: i64, fast: true }
+    - { name: proto,      type: text, tokenizer: raw, fast: true }
+    - { name: app_proto,  type: text, tokenizer: raw, fast: true }
+    - { name: event_type, type: text, tokenizer: raw, fast: true }
+    - { name: community_id, type: text, tokenizer: raw, fast: true }
+    - name: alert
+      type: object
+      field_mappings:
+        - { name: signature,    type: text, tokenizer: default, record: position, fast: { normalizer: raw } }
+        - { name: signature_id, type: i64, fast: true }
+        - { name: category,     type: text, tokenizer: raw, fast: true }
+        - { name: severity,     type: i64, fast: true }
+        - { name: action,       type: text, tokenizer: raw, fast: true }
+    - name: tls
+      type: object
+      field_mappings:
+        - { name: sni,     type: text, tokenizer: raw, fast: true }
+        - { name: version, type: text, tokenizer: raw, fast: true }
+        - { name: ja4,     type: text, tokenizer: raw, fast: true }
+        - name: ja3
+          type: object
+          field_mappings:
+            - { name: hash, type: text, tokenizer: raw, fast: true }
+    - name: ssh
+      type: object
+      field_mappings:
+        - name: client
+          type: object
+          field_mappings:
+            - { name: software_version, type: text, tokenizer: raw, fast: true }
+            - name: hassh
+              type: object
+              field_mappings:
+                - { name: hash, type: text, tokenizer: raw, fast: true }
+    - name: http
+      type: object
+      field_mappings:
+        - { name: hostname,    type: text, tokenizer: raw, fast: true }
+        - { name: http_method, type: text, tokenizer: raw, fast: true }
+        - { name: status,      type: i64, fast: true }
+        - { name: url,         type: text, tokenizer: default, record: position }
+        - { name: http_user_agent, type: text, tokenizer: default, record: position, fast: { normalizer: raw } }
+
+indexing_settings:
+  commit_timeout_secs: 30
+
+search_settings:
+  default_search_fields: [alert.signature, http.url, http.hostname, tls.sni]
+
+retention:
+  period: 180 days
+  schedule: daily

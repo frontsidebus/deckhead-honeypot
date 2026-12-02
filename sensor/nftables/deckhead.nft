@@ -1,0 +1,144 @@
+#!/usr/sbin/nft -f
+# Host firewall for a Deckhead sensor (ARCHITECTURE.md section 8.2).
+#
+# Coexistence with Docker. This is a separate table with its own base chains;
+# it never touches Docker's tables or the DOCKER-USER chain, and it is loaded
+# by deckhead-nftables.service, never by /etc/nftables.conf (whose
+# `flush ruleset` would erase Docker's rules). In nftables every base chain
+# on a hook sees the packet and a drop in any of them is final, while an
+# accept only ends that one chain. So:
+#   - a drop here cannot be undone by Docker's rules, whichever backend
+#     (iptables-nft or native nftables) the engine uses;
+#   - an accept here still leaves the packet to Docker's own chains.
+# The forward chain runs at priority -10, before Docker's filter chains (0),
+# and after DNAT (prerouting, -100), so published ports are seen with their
+# container destination and conntrack state.
+#
+# What a compromised container can do on the network: answer the connection
+# it was sent. It cannot open a connection to anything - not the internet,
+# not the metadata service, not the host, not another container. Cowrie and
+# the decoy sit on Docker's default bridge (docker0) because that network has
+# no embedded DNS server: a user-defined network would let a container
+# resolve names through dockerd, which is a host process allowed to send DNS.
+# "br-*" is matched as well in case a user-defined bridge ever appears.
+#
+# The signing helper has no listener (it only refreshes a credentials file
+# that is mounted read-only into Vector alone), so "containers cannot reach
+# the signing helper" holds by construction; the input chain still refuses
+# every new connection from a container to the host.
+#
+# Vector and the signing helper run in the host network namespace under
+# fixed uids, so their egress is matched in `output` by uid. No container on
+# a bridge needs outbound traffic at all.
+#
+# Reload safely with: nft -f /etc/deckhead/deckhead.nft
+
+define uid_signer = 870
+define uid_vector = 871
+define metadata_v4 = 169.254.169.254
+
+# Create-then-delete makes the reload atomic and idempotent without touching
+# any other table.
+table inet deckhead
+delete table inet deckhead
+
+table inet deckhead {
+	# Filled by bootstrap.sh from /etc/deckhead/deckhead-local.nft when
+	# ADMIN_SSH_PORT is set. Empty means no admin SSH.
+	set admin_tcp_ports {
+		type inet_service
+	}
+
+	# Ports that must never be dialled from a sensor, whoever asks.
+	set never_out_tcp {
+		type inet_service
+		elements = { 22, 23, 25, 445, 465, 587, 3389 }
+	}
+
+	chain input {
+		type filter hook input priority filter; policy drop;
+
+		iifname "lo" accept
+		ct state invalid drop
+
+		# Containers talking to the host itself: only replies. This also
+		# keeps them off anything bound to the bridge gateway address.
+		iifname { "docker0", "br-*" } ct state established,related accept
+		iifname { "docker0", "br-*" } jump log_container_drop
+
+		ct state established,related accept
+
+		icmp type { echo-request, destination-unreachable, time-exceeded, parameter-problem } limit rate 20/second accept
+		icmpv6 type { echo-request, destination-unreachable, packet-too-big, time-exceeded, parameter-problem, nd-neighbor-solicit, nd-neighbor-advert, nd-router-advert } accept
+
+		# DHCP replies to the host's client.
+		udp sport 67 udp dport 68 accept
+
+		tcp dport @admin_tcp_ports ct state new accept
+
+		# Published honeypot ports are DNATed and never arrive here. What
+		# does arrive is scanning of closed ports; Suricata records it.
+		counter drop
+	}
+
+	chain forward {
+		type filter hook forward priority -10; policy accept;
+
+		ip daddr $metadata_v4 jump log_container_drop
+		ct state invalid drop
+
+		# Replies in either direction of a connection that came from outside.
+		ct state established,related accept
+
+		# Anything new that starts at a container is refused.
+		iifname { "docker0", "br-*" } jump log_container_drop
+
+		# New inbound connections fall through to Docker's chains, which
+		# only pass published ports.
+	}
+
+	chain output {
+		type filter hook output priority filter; policy drop;
+
+		oifname "lo" accept
+
+		# Before the established rule on purpose: these are refused even
+		# if something managed to set a connection up.
+		tcp dport @never_out_tcp jump log_host_drop
+		ct state invalid drop
+
+		ct state established,related accept
+
+		# Host-originated packets towards containers (Docker's proxy and
+		# health probes use loopback; this covers the bridge gateway).
+		oifname { "docker0", "br-*" } accept
+
+		udp dport 53 accept
+		tcp dport 53 accept
+		udp dport 123 accept
+		udp sport 68 udp dport 67 accept
+		icmp type { echo-request, destination-unreachable } limit rate 20/second accept
+		icmpv6 type { echo-request, destination-unreachable, packet-too-big, nd-neighbor-solicit, nd-neighbor-advert, nd-router-solicit } accept
+
+		# Cloud-init and the provider agents read metadata as root. HTTP
+		# to this one address only.
+		ip daddr $metadata_v4 tcp dport 80 meta skuid 0 accept
+		ip daddr $metadata_v4 jump log_host_drop
+
+		# HTTPS: root (dockerd image pulls, image build, bootstrap), _apt
+		# (package updates), the signing helper and Vector. Nothing else.
+		tcp dport 443 meta skuid { 0, "_apt", $uid_signer, $uid_vector } accept
+
+		jump log_host_drop
+	}
+
+	chain log_container_drop {
+		limit rate 6/minute burst 10 packets log prefix "deckhead container-out drop: " level warn
+		counter drop
+	}
+
+	chain log_host_drop {
+		limit rate 6/minute burst 10 packets log prefix "deckhead host-out drop: " level warn
+		counter reject with icmpx type admin-prohibited
+	}
+}

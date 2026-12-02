@@ -1,0 +1,69 @@
+# Alert rules for the Deckhead mgmt node. Metric names were read from a running
+# quickwit/quickwit:0.9.3 (/metrics); re-check them when the image is bumped.
+groups:
+  - name: pipeline
+    rules:
+      - alert: QuickwitDown
+        expr: up{job="quickwit"} == 0 or absent(up{job="quickwit"})
+        for: 3m
+        labels: { severity: critical }
+        annotations:
+          summary: "Quickwit /metrics (127.0.0.1:7280) is not scrapeable: nothing is indexed or searchable"
+      # The internet never leaves a honeypot alone for long: an index that receives no
+      # documents for this long means a broken hop (sensor -> S3 -> SQS -> Quickwit).
+      - alert: NoIngest
+        expr: |
+          sum by (index) (increase(quickwit_indexing_processed_docs_total{index=~"deckhead-.+",docs_processed_status="valid"}[${NO_INGEST_MINUTES}m])) == 0
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.index }}: no documents indexed for ${NO_INGEST_MINUTES} min"
+      - alert: IndexNeverIngested
+        expr: |
+          absent(quickwit_indexing_processed_docs_total{index="deckhead-cowrie"})
+            or absent(quickwit_indexing_processed_docs_total{index="deckhead-decoy"})
+            or absent(quickwit_indexing_processed_docs_total{index="deckhead-suricata"})
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "A Deckhead index has no indexing pipeline (index or SQS source missing; re-run deploy.sh)"
+      - alert: RejectedDocuments
+        expr: |
+          sum by (index, docs_processed_status) (increase(quickwit_indexing_processed_docs_total{index=~"deckhead-.+",docs_processed_status!="valid"}[15m])) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $labels.index }}: {{ $value | humanize }} documents rejected ({{ $labels.docs_processed_status }}) in 15 min: an event no longer fits the index mapping"
+
+  - name: host
+    rules:
+      - alert: DiskSpaceHigh
+        expr: |
+          (1 - node_filesystem_avail_bytes{job="node",mountpoint=~"/|/var/lib/deckhead",fstype!~"tmpfs|overlay"}
+               / node_filesystem_size_bytes{job="node",mountpoint=~"/|/var/lib/deckhead",fstype!~"tmpfs|overlay"}) > 0.85
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Filesystem {{ $labels.mountpoint }} is {{ $value | humanizePercentage }} full"
+      - alert: DiskFillingFast
+        expr: |
+          predict_linear(node_filesystem_avail_bytes{job="node",mountpoint=~"/|/var/lib/deckhead",fstype!~"tmpfs|overlay"}[6h], 24 * 3600) < 0
+        for: 30m
+        labels: { severity: warning }
+        annotations:
+          summary: "Filesystem {{ $labels.mountpoint }} is on course to fill within 24 h"
+      - alert: MemoryPressure
+        expr: node_memory_MemAvailable_bytes{job="node"} / node_memory_MemTotal_bytes{job="node"} < 0.10
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Less than 10% memory available for 10 min"
+
+  - name: services
+    rules:
+      - alert: MonitoringTargetDown
+        expr: up{job=~"prometheus|node|grafana"} == 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: "Monitoring target {{ $labels.job }} ({{ $labels.instance }}) down"

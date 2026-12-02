@@ -1,0 +1,25 @@
+id: unsigned-jwt
+title: Unsigned JWTs (alg=none)
+description: >-
+  Requests presenting a JWT whose header says alg=none. A textbook attack that models reach for
+  readily, and that every JWT testing tool also sends.
+index: deckhead-decoy
+query: >-
+  tags:jwt_alg_none
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - http.request.method
+  - url.path
+  - http.response.status_code
+  - user_agent.original
+signal: jwt_alg_none
+references:
+  - https://datatracker.ietf.org/doc/html/rfc8725
+  - https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex
+false_positives:
+  - >-
+    jwt_tool, Burp extensions and nuclei templates. On its own this says nothing about who is
+    driving.

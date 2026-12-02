@@ -1,0 +1,30 @@
+id: ja4-shared-across-sources
+title: JA4 fingerprints across sources
+description: >-
+  TLS client fingerprints grouped by JA4, then by source. One JA4 behind many addresses is one
+  tool behind a proxy pool. To find a JA4 that presents many user agents, open a source from the
+  groups in the Sources view: its Fingerprints panel lists the JA4 values next to every user
+  agent the decoy saw from it, and the ua_rotation signal fires at four or more families in ten
+  minutes. Quickwit cannot join the TLS event to the HTTP event, so that step is not a single
+  query.
+index: deckhead-suricata
+query: >-
+  event_type:tls AND tls.ja4:*
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - dest_port
+  - tls.ja4
+  - tls.ja3.hash
+  - tls.sni
+group_by:
+  - tls.ja4
+  - src_ip
+references:
+  - https://github.com/FoxIO-LLC/ja4
+  - https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex
+false_positives:
+  - Common library fingerprints (Go, Python, curl) are shared by thousands of unrelated tools.
+  - Carrier-grade NAT puts many clients behind one address.

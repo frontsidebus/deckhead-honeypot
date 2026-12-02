@@ -1,0 +1,9 @@
+# Copy to backend.hcl (git-ignored). Values come from `terraform output`.
+bucket       = "deckhead-tfstate-ACCOUNT_ID"
+key          = "bootstrap/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true
+# Must be the key ARN (output state_kms_key_arn), not the alias: the bucket
+# policy rejects writes encrypted with anything else.
+kms_key_id = "arn:aws:kms:us-east-1:ACCOUNT_ID:key/KEY_ID"

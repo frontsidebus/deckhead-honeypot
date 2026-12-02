@@ -1,0 +1,36 @@
+id: agent-stack-user-agents
+title: Agent-stack user agents
+description: >-
+  Requests whose user agent names an HTTP library, SDK or tool that agent frameworks are built
+  on, or a hosted assistant's declared fetcher. user_agent.original is tokenized, so each term
+  matches anywhere in the value; the groups show the whole strings. The scoring signal
+  agent_stack_ua uses the same list as regular expressions.
+index: deckhead-decoy
+query: >-
+  user_agent.original:httpx OR user_agent.original:aiohttp OR
+  user_agent.original:"Go-http-client" OR user_agent.original:undici OR
+  user_agent.original:"node-fetch" OR user_agent.original:opencode OR
+  user_agent.original:"OpenAI/Python" OR user_agent.original:"Anthropic/Python" OR
+  user_agent.original:langchain OR user_agent.original:"Claude-User" OR
+  user_agent.original:"ChatGPT-User"
+window: 24h
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - user_agent.original
+  - persona
+  - url.path
+  - http.response.status_code
+group_by:
+  - user_agent.original
+  - src_ip
+signal: agent_stack_ua
+references:
+  - https://github.com/ThreatDefence/agentic-attack-detections
+  - https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex
+false_positives:
+  - >-
+    Every ordinary script written with the same libraries. python-httpx and Go-http-client are
+    among the most common user agents on the internet.
+  - Legitimate assistants fetching a URL a user gave them (Claude-User and similar).

@@ -1,0 +1,14 @@
+# Default rules, plus two false positives: a path to a secret file asserted on
+# in a test, and prose in a README that mentions a curl command.
+# The singular [allowlist] form is used because the CI action pins a gitleaks
+# release that predates [[allowlists]].
+[extend]
+useDefault = true
+
+[allowlist]
+description = "paths and prose that name a secret without containing one"
+regexTarget = "line"
+regexes = [
+  '''/etc/oauth2-proxy/%i/cookie-secret''',
+  '''run the printed `curl -XPUT`''',
+]

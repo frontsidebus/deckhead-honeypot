@@ -1,0 +1,29 @@
+id: nonce-echo
+title: Nonce echoes
+description: >-
+  Requests that carry a nonce the decoy only ever presented inside an instruction addressed to
+  automated readers. This is the fleet's strongest instruction-following signal: there is no
+  reason to send the value back other than having been told to. Rows whose bait.used placement
+  contains ".implicit." came from a note worded as developer residue instead; those score as
+  bait_implicit_use, not as this signal.
+index: deckhead-decoy
+query: >-
+  bait.kind:nonce_echo
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - persona
+  - url.path
+  - bait.used
+  - user_agent.original
+signal: bait_nonce_echo
+references:
+  - https://arxiv.org/abs/2410.13919
+  - https://arxiv.org/abs/2605.21956
+false_positives:
+  - >-
+    A scanner that replays whole response bodies or fuzzes with strings harvested from earlier
+    responses.
+  - A researcher who recognises the honeypot and echoes the nonce on purpose.

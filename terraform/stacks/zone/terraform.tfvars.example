@@ -1,0 +1,14 @@
+# Copy to terraform.tfvars (git-ignored). The real zone, names and addresses
+# must never be committed.
+cloudflare_account_id = "0123456789abcdef0123456789abcdef"
+zone                  = "example.test"
+
+# Everything that resolves in the zone today, except Deckhead's own console
+# and grafana names. scripts/dns-snapshot.sh prints entries in this shape.
+records = {
+  apex    = { name = "example.test", type = "A", content = "192.0.2.20" }
+  chat    = { name = "chat.example.test", type = "A", content = "192.0.2.20" }
+  id      = { name = "id.example.test", type = "A", content = "192.0.2.20" }
+  mx      = { name = "example.test", type = "MX", content = "mx.example.test", priority = 10, ttl = 3600 }
+  spf     = { name = "example.test", type = "TXT", content = "v=spf1 -all", ttl = 3600 }
+}

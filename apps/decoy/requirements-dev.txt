@@ -1,0 +1,5 @@
+# Test dependencies. Install requirements.txt first, in its own pip run: it is
+# hash-locked, and pip then requires hashes for everything in the same run.
+# Starlette's TestClient uses httpx2 (plain httpx is deprecated there).
+pytest==9.2.0
+httpx2==2.16.2

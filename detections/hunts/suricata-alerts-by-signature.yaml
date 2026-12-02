@@ -1,0 +1,25 @@
+id: suricata-alerts-by-signature
+title: Suricata alerts by signature
+description: >-
+  IDS alerts grouped by signature and source. Signature hits tell you what was attempted, which
+  helps decide whether a high-scoring source was doing anything that matters.
+index: deckhead-suricata
+query: >-
+  event_type:alert
+window: 24h
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - dest_port
+  - alert.signature
+  - alert.signature_id
+  - alert.category
+  - alert.severity
+group_by:
+  - alert.signature
+  - src_ip
+references:
+  - https://github.com/ThreatDefence/agentic-attack-detections
+false_positives:
+  - Signature noise from mass scanning; severity 3 informational rules.

@@ -1,0 +1,238 @@
+# Deckhead sensor stack. Started by bootstrap.sh with:
+#   docker compose -p deckhead --env-file /etc/deckhead/compose.env -f compose.yaml up -d
+#
+# compose.env supplies SENSOR_ID, AWS_REGION, RAW_BUCKET, SURICATA_IFACE and
+# SURICATA_HOME_NET. Everything under /etc/deckhead is rendered by
+# sensor/render.py and bootstrap.sh.
+#
+# Rules for this file (ARCHITECTURE.md section 8, enforced by sensor/tests):
+#   - no service mounts the Docker socket;
+#   - cowrie and decoy, which attackers talk to: non-root, read-only root,
+#     cap_drop ALL, no-new-privileges, memory/CPU/pid limits;
+#   - every pulled image is pinned by tag and digest.
+#
+# Fixed ids, shared with bootstrap.sh and nftables/deckhead.nft:
+#   999 cowrie (image) · 998 suricata (image) · 10001 decoy · 871 vector
+
+name: deckhead
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-hardening: &hardening
+  read_only: true
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  restart: unless-stopped
+  logging: *logging
+
+services:
+  cowrie:
+    <<: *hardening
+    image: cowrie/cowrie:3.1.7@sha256:e7c4b4fe5fbb874e682c6c0c7a1daf1c3183c622d5cc2d281f453c1c4d9f97ac
+    user: "999:999"
+    # Docker's default bridge on purpose: it has no embedded DNS server, so
+    # a container has no resolver that is exempt from the host firewall.
+    network_mode: bridge
+    ports:
+      - "22:2222/tcp"
+      - "23:2223/tcp"
+    volumes:
+      # cowrie.cfg, userdb.txt and fs.pickle
+      - /etc/deckhead/cowrie:/cowrie/cowrie-git/etc:ro
+      - /var/lib/deckhead/cowrie:/cowrie/cowrie-git/var/lib/cowrie
+      - /var/log/deckhead/cowrie:/cowrie/cowrie-git/var/log/cowrie
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /cowrie/cowrie-git/var/run:size=1m,uid=999,gid=999,mode=0755
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 0.75
+    pids_limit: 256
+    healthcheck:
+      # Looks for both listeners in /proc/net/tcp. Connecting instead would
+      # write a session to cowrie.json every interval.
+      test:
+        - CMD
+        - /cowrie/cowrie-env/bin/python3
+        - -c
+        - |
+          import sys
+          want = {2222, 2223}
+          for line in open("/proc/net/tcp").read().splitlines()[1:]:
+              f = line.split()
+              if f[3] == "0A":
+                  want.discard(int(f[1].rsplit(":", 1)[1], 16))
+          sys.exit(1 if want else 0)
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  decoy:
+    <<: *hardening
+    # Built on the sensor from the bundle; the base image is pinned in
+    # apps/decoy/Dockerfile. The build context is the bundle root so the
+    # Dockerfile can COPY lib/.
+    image: deckhead/decoy:local
+    build:
+      context: ..
+      dockerfile: apps/decoy/Dockerfile
+      # Build steps run in the host network namespace as root, which is the
+      # only way a build can reach a package index through the host firewall.
+      network: host
+    pull_policy: never
+    user: "10001:10001"
+    network_mode: bridge
+    # SENSOR_ID, BAIT_SEED, PERSONA, DECOY_PUBLIC_HOST, DECOY_TLS_CERT,
+    # DECOY_TLS_KEY, DECOY_LOG_PATH
+    # DECOY_ENV_FILE exists only so `docker compose config` can be run off a
+    # sensor (see README).
+    env_file:
+      - ${DECOY_ENV_FILE:-/etc/deckhead/decoy.env}
+    ports:
+      - "80:8080/tcp"
+      - "443:8443/tcp"
+      - "8080:8081/tcp"
+      - "11434:11434/tcp"
+      - "8000:8000/tcp"
+      - "3000:3000/tcp"
+      - "2375:2375/tcp"
+      - "8787:8787/tcp"
+      - "8888:8888/tcp"
+    volumes:
+      - /var/log/deckhead/decoy:/var/log/deckhead/decoy
+      - /etc/deckhead/tls:/run/deckhead/tls:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 384m
+    memswap_limit: 384m
+    cpus: 0.75
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "/venv/bin/python", "-m", "app.healthcheck"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+  suricata:
+    image: jasonish/suricata:8.0.8@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3
+    restart: unless-stopped
+    logging: *logging
+    network_mode: host
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    # Suricata starts as root, opens the capture socket, then switches to
+    # uid 998 and keeps NET_ADMIN, NET_RAW and SYS_NICE only (checked on the
+    # pinned image: CapEff 0x803000, empty bounding set). SETUID, SETGID and
+    # SETPCAP exist only for that switch; without them it refuses to start.
+    # Docker cannot hand capabilities to a non-root user directly.
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_NICE
+      - SETUID
+      - SETGID
+      - SETPCAP
+    # The image entrypoint is bypassed: it chowns and copies files, which
+    # needs yet more capabilities and a writable root.
+    entrypoint: ["/usr/bin/suricata"]
+    command:
+      - -c
+      - /etc/suricata/suricata.yaml
+      - --include
+      - /etc/suricata/deckhead.yaml
+      - -i
+      - ${SURICATA_IFACE:?set in /etc/deckhead/compose.env}
+      - --user
+      - suricata
+      - --group
+      - suricata
+      - -l
+      - /var/log/suricata
+      - --set
+      - vars.address-groups.HOME_NET=${SURICATA_HOME_NET:?set in /etc/deckhead/compose.env}
+      - --set
+      - vars.port-groups.HTTP_PORTS=[80,443,2375,3000,8000,8080,8787,8888,11434]
+      - --set
+      - vars.port-groups.SSH_PORTS=22
+      - --set
+      - app-layer.protocols.tls.ja3-fingerprints=yes
+      - --set
+      - app-layer.protocols.tls.ja4-fingerprints=yes
+      - --set
+      - app-layer.protocols.ssh.hassh=yes
+      - --set
+      - stats.enabled=no
+      - --set
+      - unix-command.enabled=no
+      - --set
+      - logging.outputs.1.file.enabled=no
+    volumes:
+      # suricata.yaml and *.config copied from this image by bootstrap.sh,
+      # plus deckhead.yaml and rules/
+      - /etc/deckhead/suricata:/etc/suricata:ro
+      - /var/log/deckhead/suricata:/var/log/suricata
+    tmpfs:
+      - /var/run/suricata:size=1m,uid=998,gid=998,mode=0750
+      - /var/lib/suricata:size=64m,uid=998,gid=998,mode=0750
+      - /tmp:size=16m,mode=1777
+    mem_limit: 768m
+    memswap_limit: 768m
+    cpus: 1.0
+    pids_limit: 256
+    healthcheck:
+      # Healthy while some hourly EVE file was written to in the last 30
+      # minutes; a public address sees a new flow every few seconds. An
+      # unhealthy container is restarted by deckhead-watchdog. Nothing here
+      # may signal pid 1: the check runs as a root without CAP_KILL and the
+      # engine runs as uid 998, so `kill -0 1` always fails.
+      test: ["CMD-SHELL", "find /var/log/suricata -name 'eve-*.json' -mmin -30 | grep -q ."]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 120s
+
+  vector:
+    <<: *hardening
+    image: timberio/vector:0.62.0-alpine@sha256:149c77c09aabf16a3aa543abf9cea2e2152c1d9a7d4a45669fe7ad05f4ed8b27
+    user: "871:871"
+    # Host network: egress is then matched by uid in the host firewall, and
+    # the signing helper on 127.0.0.1:9911 is reachable. Bridge containers
+    # can reach neither.
+    network_mode: host
+    environment:
+      SENSOR_ID: ${SENSOR_ID:?set in /etc/deckhead/compose.env}
+      AWS_REGION: ${AWS_REGION:?set in /etc/deckhead/compose.env}
+      RAW_BUCKET: ${RAW_BUCKET:?set in /etc/deckhead/compose.env}
+      AWS_EC2_METADATA_SERVICE_ENDPOINT: http://127.0.0.1:9911
+      VECTOR_DANGEROUSLY_ALLOW_ENV_VAR_INTERPOLATION: "true"
+    command: ["--config", "/etc/vector/vector.yaml"]
+    volumes:
+      - ./vector/vector.yaml:/etc/vector/vector.yaml:ro
+      - /var/log/deckhead/cowrie:/var/log/deckhead/cowrie:ro
+      - /var/log/deckhead/decoy:/var/log/deckhead/decoy:ro
+      - /var/log/deckhead/suricata:/var/log/deckhead/suricata:ro
+      # checkpoints and disk buffers
+      - /var/lib/deckhead/vector:/var/lib/vector
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 256m
+    memswap_limit: 256m
+    cpus: 0.5
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8686/health"]
+      interval: 60s
+      timeout: 10s
+      retries: 3
+      start_period: 30s

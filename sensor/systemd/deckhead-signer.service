@@ -1,0 +1,54 @@
+[Unit]
+Description=Deckhead AWS credentials (IAM Roles Anywhere signing helper)
+Documentation=https://docs.aws.amazon.com/rolesanywhere/latest/userguide/credential-helper.html
+After=network-online.target deckhead-nftables.service
+Wants=network-online.target
+
+[Service]
+# `serve` answers instance-metadata requests on 127.0.0.1:9911 with
+# short-lived credentials and renews them before they expire. Vector, in the
+# host network namespace, is its only client. --hop-limit 1 keeps a reply
+# from being routed off the host.
+User=deckhead-signer
+Group=deckhead-signer
+EnvironmentFile=/etc/deckhead/signer.env
+ExecStart=/usr/local/bin/aws_signing_helper serve \
+  --port 9911 --hop-limit 1 \
+  --certificate /etc/deckhead/pki/sensor.crt \
+  --private-key /etc/deckhead/pki/sensor.key \
+  --trust-anchor-arn ${TRUST_ANCHOR_ARN} \
+  --profile-arn ${PROFILE_ARN} \
+  --role-arn ${ROLE_ARN} \
+  --region ${AWS_REGION}
+Restart=always
+RestartSec=15
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+UMask=0077
+MemoryMax=128M
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

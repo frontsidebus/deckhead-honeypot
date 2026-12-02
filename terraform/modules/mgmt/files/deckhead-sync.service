@@ -1,0 +1,15 @@
+[Unit]
+Description=Deckhead mgmt: sync the published bundle and deploy it
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+RequiresMountsFor=/var/lib/deckhead
+ConditionPathExists=/etc/deckhead/mgmt.env
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/deckhead-sync
+TimeoutStartSec=45min
+
+[Install]
+WantedBy=multi-user.target

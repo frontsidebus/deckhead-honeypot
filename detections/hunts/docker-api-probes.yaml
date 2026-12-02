@@ -1,0 +1,27 @@
+id: docker-api-probes
+title: Docker API probes
+description: >-
+  Requests to the decoy Docker Engine API on 2375, grouped by path. Useful as a contrast set:
+  this surface is dominated by long-running scripted cryptomining campaigns, so anything here
+  that also scores on bait or cadence stands out.
+index: deckhead-decoy
+query: >-
+  persona:docker
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - http.request.method
+  - url.path
+  - http.request.body
+  - http.response.status_code
+  - user_agent.original
+group_by:
+  - url.path
+  - src_ip
+references:
+  - https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex
+false_positives:
+  - >-
+    Not an agent signal on its own: nearly all of this traffic is scripted.

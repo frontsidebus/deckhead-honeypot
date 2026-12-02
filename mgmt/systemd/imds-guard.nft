@@ -1,0 +1,17 @@
+#!/usr/sbin/nft -f
+# /etc/deckhead/imds-guard.nft - who may talk to the EC2 instance metadata service.
+#
+# Every container on this host uses host networking (the IMDS hop limit is 1), so each of
+# them could otherwise fetch the instance role's credentials. Only root (deckhead-sync,
+# deploy.sh, the SSM agent) and Quickwit (uid 10002: S3 and SQS) need them. The console
+# (10001), Grafana (472), Prometheus and node-exporter (65534), oauth2-proxy and every login
+# user are refused. In an SSM session, use sudo for aws commands.
+table inet deckhead_imds
+delete table inet deckhead_imds
+table inet deckhead_imds {
+    chain output {
+        type filter hook output priority filter; policy accept;
+        ip daddr 169.254.169.254 meta skuid != { 0, 10002 } counter reject with icmp admin-prohibited
+        ip6 daddr fd00:ec2::254 meta skuid != { 0, 10002 } counter reject with icmpv6 admin-prohibited
+    }
+}

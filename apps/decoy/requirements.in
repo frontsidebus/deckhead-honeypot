@@ -1,0 +1,3 @@
+# Direct runtime dependencies. requirements.txt is compiled from this file.
+starlette==1.7.0
+uvicorn==0.54.0

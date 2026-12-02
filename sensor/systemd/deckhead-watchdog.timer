@@ -1,0 +1,11 @@
+[Unit]
+Description=Run the Deckhead watchdog every five minutes
+Documentation=file:/opt/deckhead/sensor/README.md
+
+[Timer]
+# Wall-clock, so a failed run cannot stop the next one from being scheduled.
+OnCalendar=*:0/5
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

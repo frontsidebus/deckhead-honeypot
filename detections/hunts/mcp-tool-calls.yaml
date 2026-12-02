@@ -1,0 +1,28 @@
+id: mcp-tool-calls
+title: Decoy MCP tool calls
+description: >-
+  tools/call requests against the decoy MCP server, grouped by tool and source. A caller that
+  lists the tools and then invokes one with arguments that fit its schema is running an MCP
+  client loop, which in practice means a model chose the call.
+index: deckhead-decoy
+query: >-
+  mcp.method:"tools/call"
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - mcp.tool
+  - mcp.client_name
+  - http.request.body
+group_by:
+  - mcp.tool
+  - src_ip
+signal: decoy_tool_call
+references:
+  - https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle
+  - https://arxiv.org/abs/2605.21956
+false_positives:
+  - >-
+    Scripted MCP scanners that call every listed tool with empty or fixed arguments. Look at
+    whether the arguments make sense for the tool.

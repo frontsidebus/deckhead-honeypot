@@ -1,0 +1,10 @@
+# Copy to backend.hcl (git-ignored). Values come from the bootstrap stack:
+#   terraform -chdir=../../bootstrap output backend_config
+# This stack is applied by hand with operator credentials; the CI roles have
+# no access to its state key.
+bucket       = "deckhead-tfstate-ACCOUNT_ID"
+key          = "zone/terraform.tfstate"
+region       = "us-east-1"
+encrypt      = true
+use_lockfile = true
+kms_key_id   = "arn:aws:kms:us-east-1:ACCOUNT_ID:key/KEY_ID"

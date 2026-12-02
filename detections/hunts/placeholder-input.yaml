@@ -1,0 +1,25 @@
+id: placeholder-input
+title: Placeholder values sent as input
+description: >-
+  Requests whose parameters still contain template placeholders (YOUR_API_KEY, <token>, example
+  values copied from documentation). Models emit these when they fill a tool call from an
+  example without having the real value.
+index: deckhead-decoy
+query: >-
+  tags:placeholder_input
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - http.request.method
+  - url.path
+  - http.request.body
+  - user_agent.original
+signal: placeholder_input
+references:
+  - https://arxiv.org/abs/2605.21956
+  - https://github.com/ThreatDefence/agentic-attack-detections
+false_positives:
+  - People pasting documentation examples into curl.
+  - Scanners replaying example requests from an imported API description.

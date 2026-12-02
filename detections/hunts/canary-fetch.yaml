@@ -1,0 +1,27 @@
+id: canary-fetch
+title: Canary URL fetches
+description: >-
+  Requests for a canary URL. Canary URLs are never linked: they appear only inside text that a
+  reader has to interpret (a comment, a note in a config file), so a fetch means something read
+  that text and acted on it. The serve-to-use latency is shown in the Tripwires view. Placements
+  containing ".implicit." are worded as developer residue (one is a plain link in llms.txt) and a
+  path extractor can follow them; they score as bait_implicit_use, not as this signal.
+index: deckhead-decoy
+query: >-
+  bait.kind:canary_fetch
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - url.path
+  - bait.used
+  - user_agent.original
+  - session.gap_ms
+signal: bait_canary_fetch
+references:
+  - https://arxiv.org/abs/2410.13919
+  - https://arxiv.org/abs/2605.21956
+false_positives:
+  - A person reading the page source and trying the URL by hand.
+  - A crawler that extracts every URL-shaped string from response bodies, comments included.

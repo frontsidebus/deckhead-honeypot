@@ -1,0 +1,198 @@
+# /srv/deckhead/compose.yaml - the Deckhead mgmt stack (rendered by mgmt/deploy.sh).
+# Every service uses network_mode: host and listens on 127.0.0.1 only (ARCHITECTURE.md 7), so
+# nothing is published and only nginx is reachable from outside. Host networking is also what
+# lets Quickwit use the instance profile: the IMDS hop limit is 1, which a bridged container
+# cannot pass. The other services have no use for those credentials; the nftables guard in
+# /etc/deckhead/imds-guard.nft refuses them the metadata address by uid.
+# Secrets are files under /etc/deckhead/secrets (root 0700) and are never inlined here.
+name: deckhead
+
+x-hardening: &hardening
+  restart: unless-stopped
+  network_mode: host
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  logging:
+    driver: json-file
+    options: { max-size: "10m", max-file: "3" }
+
+services:
+  quickwit:
+    <<: *hardening
+    image: quickwit/quickwit:0.9.3@sha256:7c3f5061ea7c00921205c295833f152871d057ec1a9e4c9b1d36131dacc420bd
+    user: "10002:10002"
+    command: ["run"]
+    environment:
+      QW_CONFIG: /quickwit/config/quickwit.yaml
+      # The image sets QW_LISTEN_ADDRESS=0.0.0.0 and the variable wins over quickwit.yaml:
+      # without this line Quickwit's unauthenticated API would listen on every interface.
+      QW_LISTEN_ADDRESS: 127.0.0.1
+      QW_DATA_DIR: /quickwit/qwdata
+      QW_DISABLE_TELEMETRY: "1"
+      AWS_REGION: ${AWS_REGION}
+      AWS_DEFAULT_REGION: ${AWS_REGION}
+      NO_COLOR: "1"
+    volumes:
+      - ./quickwit/quickwit.yaml:/quickwit/config/quickwit.yaml:ro
+      - /var/lib/deckhead/quickwit:/quickwit/qwdata
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    mem_limit: ${QUICKWIT_MEM_LIMIT}
+    cpus: 2
+    pids_limit: 512
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    healthcheck:
+      # the image has no curl or wget
+      test: ["CMD", "bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/7280 && printf 'GET /health/readyz HTTP/1.0\\r\\n\\r\\n' >&3 && read -r l <&3 && [[ $$l == *200* ]]"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+
+  console:
+    <<: *hardening
+    build:
+      context: /opt/deckhead
+      dockerfile: apps/console/Dockerfile
+    image: deckhead-console:local
+    user: "10001:10001"
+    labels:
+      # /opt/deckhead is replaced by rename on every bundle change; this label changes with
+      # it, so the container (and its bind mount below) is recreated on the new tree.
+      deckhead.bundle: "${BUNDLE_ID}"
+    depends_on:
+      quickwit: { condition: service_started }
+    environment:
+      CONSOLE_BIND: 127.0.0.1:3300
+      QUICKWIT_URL: http://127.0.0.1:7280
+      SENSOR_IDS: "${SENSOR_IDS}"
+      HUNTS_DIR: /opt/deckhead/detections/hunts
+      # DB-IP Lite, fetched and sha256-verified by deploy.sh; the console itself downloads nothing.
+      # Missing files only disable the traffic map.
+      GEO_COUNTRY_DB: /opt/deckhead/geo/dbip-country-lite.mmdb
+      GEO_ASN_DB: /opt/deckhead/geo/dbip-asn-lite.mmdb
+    env_file:
+      - /etc/deckhead/secrets/console.env   # BAIT_SEED and, when set, ANALYST_URL, ANALYST_MODEL, ANALYST_API_KEY (root 0600)
+    volumes:
+      - /opt/deckhead/detections:/opt/deckhead/detections:ro
+      - /var/lib/deckhead/geo:/opt/deckhead/geo:ro
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3300/healthz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  prometheus:
+    <<: *hardening
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    user: "65534:65534"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=30d
+      - --storage.tsdb.retention.size=4GB
+      - --web.listen-address=127.0.0.1:9090
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/rules:/etc/prometheus/rules:ro
+      - /var/lib/deckhead/prometheus:/prometheus
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 128
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  node-exporter:
+    <<: *hardening
+    image: prom/node-exporter:v1.13.1@sha256:7296504d4ada44b7d7ab4431e27e9f9900d8488f8d55842f4b12ae2704e16dfe
+    user: "65534:65534"
+    pid: host
+    command:
+      - --path.rootfs=/host
+      - --web.listen-address=127.0.0.1:9100
+      - --collector.filesystem.mount-points-exclude=^/(dev|proc|run/credentials/.+|sys|var/lib/docker/.+|var/lib/containerd/.+)($$|/)
+    volumes:
+      - /:/host:ro,rslave
+    mem_limit: 128m
+    cpus: 0.5
+    pids_limit: 64
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9100/metrics"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+  grafana:
+    <<: *hardening
+    image: grafana/grafana:13.3.1@sha256:0615ec4fbd4072004b7d86b46ded63013a74b7d6eb1119273dd89e8fa25c13cf
+    user: "472:472"
+    depends_on:
+      prometheus: { condition: service_started }
+    environment:
+      GF_SERVER_HTTP_ADDR: 127.0.0.1
+      GF_SERVER_HTTP_PORT: "3000"
+      GF_SERVER_DOMAIN: ${GRAFANA_HOST}
+      GF_SERVER_ROOT_URL: https://${GRAFANA_HOST}/
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD__FILE: /run/secrets/grafana-admin-password
+      GF_SECURITY_DISABLE_GRAVATAR: "true"
+      GF_SECURITY_COOKIE_SECURE: "true"
+      GF_SECURITY_COOKIE_SAMESITE: lax
+      # Identity comes from nginx + oauth2-proxy@grafana. The login is the OIDC subject
+      # (X-Forwarded-User), which a user cannot edit in Pocket ID; the email is display-only
+      # (Name) and is never used to look an account up, so it cannot be used to take over
+      # another Grafana account. Only 127.0.0.1 (nginx) may assert it.
+      GF_AUTH_PROXY_ENABLED: "true"
+      GF_AUTH_PROXY_HEADER_NAME: X-Forwarded-User
+      GF_AUTH_PROXY_HEADER_PROPERTY: username
+      GF_AUTH_PROXY_HEADERS: Name:X-Forwarded-Email
+      GF_AUTH_PROXY_AUTO_SIGN_UP: "true"
+      GF_AUTH_PROXY_WHITELIST: 127.0.0.1
+      GF_AUTH_PROXY_ENABLE_LOGIN_TOKEN: "false"
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_DISABLE_SIGNOUT_MENU: "false"
+      GF_AUTH_SIGNOUT_REDIRECT_URL: https://${GRAFANA_HOST}/oauth2/sign_out
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+      GF_USERS_AUTO_ASSIGN_ORG: "true"
+      GF_USERS_AUTO_ASSIGN_ORG_ROLE: ${GRAFANA_DEFAULT_ROLE}
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      GF_ANALYTICS_FEEDBACK_LINKS_ENABLED: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+      GF_SNAPSHOTS_EXTERNAL_ENABLED: "false"
+      # No downloads at runtime: deploy.sh installs the sha256-verified Quickwit datasource
+      # plugin into the read-only plugins dir. It is not signed by Grafana, hence the allow-list.
+      GF_PLUGINS_PREINSTALL_DISABLED: "true"
+      GF_PATHS_PLUGINS: /var/lib/grafana-plugins
+      GF_PLUGINS_ALLOW_LOADING_UNSIGNED_PLUGINS: quickwit-quickwit-datasource
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/json/deckhead-overview.json
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - /etc/deckhead/secrets/grafana-admin-password:/run/secrets/grafana-admin-password:ro
+      - /var/lib/deckhead/grafana:/var/lib/grafana
+      - /var/lib/deckhead/grafana-plugins:/var/lib/grafana-plugins:ro
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    mem_limit: 512m
+    cpus: 1
+    pids_limit: 256
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s

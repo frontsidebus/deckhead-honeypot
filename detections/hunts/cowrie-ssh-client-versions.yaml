@@ -1,0 +1,24 @@
+id: cowrie-ssh-client-versions
+title: SSH client versions seen by Cowrie
+description: >-
+  SSH client banners grouped by version string. AsyncSSH, paramiko and Go banners mark
+  library-driven sessions; agent frameworks that shell out to the system ssh client present as
+  OpenSSH.
+index: deckhead-cowrie
+query: >-
+  eventid:"cowrie.client.version"
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - session
+  - version
+group_by:
+  - version
+  - src_ip
+references:
+  - https://github.com/salesforce/hassh
+  - https://arxiv.org/abs/2410.13919
+false_positives:
+  - Banners are attacker-controlled and widely spoofed by botnets.

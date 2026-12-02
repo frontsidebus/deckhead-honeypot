@@ -1,0 +1,85 @@
+#!/bin/bash
+# First-boot setup for the Deckhead mgmt node. Rendered by Terraform: a single
+# dollar-brace is a Terraform value, $${...} is a literal shell expansion.
+# Nothing secret is rendered into this file; secrets are read from SSM
+# Parameter Store at deploy time by the bundle's deploy.sh.
+set -euo pipefail
+exec > >(tee -a /var/log/deckhead-bootstrap.log) 2>&1
+
+export DEBIAN_FRONTEND=noninteractive
+APT="apt-get -o DPkg::Lock::Timeout=600 -y"
+
+# --- packages -----------------------------------------------------------------
+# Docker engine and the compose plugin come from the Ubuntu archive
+# (docker.io, docker-compose-v2), not a third-party repository: the archive
+# keys are already trusted by the image and the versions track the release.
+$APT update
+$APT install docker.io docker-compose-v2 nginx certbot unzip jq curl ca-certificates
+
+# AWS CLI v2 is not in the Ubuntu 24.04 archive. Pinned by version and sha256.
+if ! /usr/local/bin/aws --version 2>/dev/null | grep -q '^aws-cli/${awscli_version} '; then
+  cli_tmp=$(mktemp -d)
+  curl -fsSL --retry 5 --retry-connrefused -o "$cli_tmp/awscli.zip" \
+    "https://awscli.amazonaws.com/awscli-exe-linux-x86_64-${awscli_version}.zip"
+  echo "${awscli_sha256}  $cli_tmp/awscli.zip" | sha256sum --check --strict
+  unzip -q "$cli_tmp/awscli.zip" -d "$cli_tmp"
+  "$cli_tmp/aws/install" --update --bin-dir /usr/local/bin --install-dir /usr/local/aws-cli
+fi
+
+# --- data volume --------------------------------------------------------------
+# The volume is attached by Terraform after the instance exists, so it may
+# show up a little after boot. On Nitro instances it is an NVMe device whose
+# kernel name is not stable; the by-id link carries the EBS volume id. The
+# /dev/xvdf and /dev/sdf names cover non-Nitro instance types.
+mount_point=/var/lib/deckhead
+vol_serial="${replace(data_volume_id, "-", "")}"
+data_dev=""
+for _ in $(seq 1 120); do
+  for candidate in "/dev/disk/by-id/nvme-Amazon_Elastic_Block_Store_$vol_serial" /dev/xvdf /dev/sdf; do
+    if [ -b "$candidate" ]; then
+      data_dev=$(readlink -f "$candidate")
+      break 2
+    fi
+  done
+  sleep 5
+done
+if [ -z "$data_dev" ]; then
+  echo "data volume ${data_volume_id} did not appear within 10 minutes" >&2
+  exit 1
+fi
+
+# Format only a device with no filesystem or partition table at all, so a
+# replacement instance re-uses the existing data instead of wiping it.
+if [ -z "$(blkid -p -s TYPE -s PTTYPE -o value "$data_dev" || true)" ]; then
+  mkfs.ext4 -q -L deckhead-data "$data_dev"
+fi
+data_uuid=$(blkid -p -s UUID -o value "$data_dev")
+install -d -m 0755 "$mount_point"
+if ! grep -q "UUID=$data_uuid " /etc/fstab; then
+  echo "UUID=$data_uuid $mount_point ext4 defaults,nofail,x-systemd.device-timeout=120s 0 2" >> /etc/fstab
+fi
+systemctl daemon-reload
+mountpoint -q "$mount_point" || mount "$mount_point"
+
+# --- configuration ------------------------------------------------------------
+install -d -m 0755 /etc/deckhead
+cat > /etc/deckhead/mgmt.env <<'DECKHEAD_ENV_EOF'
+${mgmt_env}
+DECKHEAD_ENV_EOF
+chmod 0644 /etc/deckhead/mgmt.env
+
+cat > /usr/local/sbin/deckhead-sync <<'DECKHEAD_SYNC_EOF'
+${sync_script}
+DECKHEAD_SYNC_EOF
+chmod 0755 /usr/local/sbin/deckhead-sync
+
+cat > /etc/systemd/system/deckhead-sync.service <<'DECKHEAD_UNIT_EOF'
+${sync_unit}
+DECKHEAD_UNIT_EOF
+
+systemctl daemon-reload
+systemctl enable --now docker.service
+systemctl enable deckhead-sync.service
+# Not blocking: the first sync can wait several minutes for the bundle
+# pointer and should not hold up cloud-init.
+systemctl start --no-block deckhead-sync.service

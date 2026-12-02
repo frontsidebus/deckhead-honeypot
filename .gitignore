@@ -1,0 +1,37 @@
+# Terraform
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+tfplan
+crash.log
+terraform.tfvars
+*.auto.tfvars
+backend.hcl
+!*.example
+
+# Site / secrets (never commit)
+site.env
+*.pem
+*.key
+.env
+!*.env.example
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Build
+dist/
+*.zip
+
+# Site-specific sanitisation patterns (see scripts/sanitize-patterns.example)
+.sanitize-patterns
+
+# Bundle build output
+.build/
+
+# Import blocks written by scripts/dns-adopt.sh (zone and record ids)
+terraform/stacks/zone/imports.tf

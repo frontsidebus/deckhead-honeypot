@@ -1,0 +1,190 @@
+name: deploy
+
+# Pull requests: plan core and fleet with the read-only role.
+# Every job first checks that the variables and secrets it needs are set.
+# main: plan, wait for approval on the `production` environment, then apply
+# core, apply fleet and tell the mgmt node to pick up the new bundle.
+#
+# Saved plans are never passed between jobs: they contain the bait seed and
+# the sensor private keys (docs/decisions.md, entry 9).
+
+on:
+  pull_request:
+    paths:
+      - "terraform/**"
+      - "sensor/**"
+      - "mgmt/**"
+      - "apps/**"
+      - "lib/**"
+      - "detections/**"
+      - ".github/workflows/deploy.yml"
+  push:
+    branches: [main]
+    paths:
+      - "terraform/**"
+      - "sensor/**"
+      - "mgmt/**"
+      - "apps/**"
+      - "lib/**"
+      - "detections/**"
+      - ".github/workflows/deploy.yml"
+  workflow_dispatch:
+  # Sensor certificates last 90 days and renew 30 days early, so the fleet
+  # has to be applied at least every 60 days. This run still waits for
+  # approval on the production environment.
+  schedule:
+    - cron: "17 14 1 * *"
+
+permissions:
+  contents: read
+
+# One deployment at a time, and never cancel one that is part-way through.
+concurrency:
+  group: deploy
+  cancel-in-progress: false
+
+env:
+  TERRAFORM_VERSION: "1.16.3"
+  AWS_REGION: us-east-1
+  TF_IN_AUTOMATION: "true"
+  TF_INPUT: "false"
+  # Site values are secrets so that they are masked in logs.
+  TF_VAR_zone: ${{ secrets.DECKHEAD_ZONE }}
+  TF_VAR_id_host: ${{ secrets.DECKHEAD_ID_HOST }}
+  TF_VAR_letsencrypt_email: ${{ secrets.DECKHEAD_LETSENCRYPT_EMAIL }}
+  # Optional. Unset arrives as "", which means no email subscription.
+  TF_VAR_alarm_email: ${{ secrets.DECKHEAD_ALARM_EMAIL }}
+  TF_VAR_sensors: ${{ vars.DECKHEAD_SENSORS }}
+  # Unset until the zone is on Cloudflare; core then leaves DNS alone.
+  TF_VAR_cloudflare_zone_id: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+  TF_VAR_core_state_bucket: ${{ vars.TF_STATE_BUCKET }}
+  TF_STATE_BUCKET: ${{ vars.TF_STATE_BUCKET }}
+  TF_STATE_KMS_KEY_ARN: ${{ secrets.TF_STATE_KMS_KEY_ARN }}
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    # Same-repo only: fork pull requests get no secrets and no OIDC role.
+    # Skipped until the bootstrap stack exists and its role ARN is configured
+    # (docs/runbooks/first-deploy.md, step 7).
+    if: >-
+      vars.AWS_PLAN_ROLE_ARN != '' &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Names what is missing (never a value) and stops before anything is
+      # planned. `make ci-preflight` does the same from an operator machine.
+      - name: preflight
+        env:
+          AWS_PLAN_ROLE_ARN: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          DECKHEAD_SENSORS: ${{ vars.DECKHEAD_SENSORS }}
+          DECKHEAD_ZONE: ${{ secrets.DECKHEAD_ZONE }}
+          DECKHEAD_ID_HOST: ${{ secrets.DECKHEAD_ID_HOST }}
+          DECKHEAD_LETSENCRYPT_EMAIL: ${{ secrets.DECKHEAD_LETSENCRYPT_EMAIL }}
+          DECKHEAD_ALARM_EMAIL: ${{ secrets.DECKHEAD_ALARM_EMAIL }}
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN_READ: ${{ secrets.CLOUDFLARE_API_TOKEN_READ }}
+          DIGITALOCEAN_TOKEN_READ: ${{ secrets.DIGITALOCEAN_TOKEN_READ }}
+          LINODE_TOKEN_READ: ${{ secrets.LINODE_TOKEN_READ }}
+        run: scripts/ci-preflight.sh plan
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: sensor ids for core
+        run: |
+          ids=$(jq -ce 'keys' <<<"$TF_VAR_sensors")
+          echo "TF_VAR_sensor_ids=$ids" >> "$GITHUB_ENV"
+      - name: plan core
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN_READ }}
+        run: |
+          scripts/tf.sh core init
+          scripts/tf.sh core plan -lock=false -out="$RUNNER_TEMP/core.tfplan"
+          terraform -chdir=terraform/stacks/core show -no-color "$RUNNER_TEMP/core.tfplan" \
+            | scripts/plan-summary.sh core >> "$GITHUB_STEP_SUMMARY"
+      - name: plan fleet
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN_READ }}
+          LINODE_TOKEN: ${{ secrets.LINODE_TOKEN_READ }}
+        run: |
+          scripts/tf.sh fleet init
+          scripts/tf.sh fleet plan -lock=false -out="$RUNNER_TEMP/fleet.tfplan"
+          terraform -chdir=terraform/stacks/fleet show -no-color "$RUNNER_TEMP/fleet.tfplan" \
+            | scripts/plan-summary.sh fleet >> "$GITHUB_STEP_SUMMARY"
+      - name: discard plans
+        if: always()
+        run: rm -f "$RUNNER_TEMP"/*.tfplan
+
+  apply:
+    needs: plan
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    environment: production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The applies below run with -auto-approve. An unset, empty or
+      # malformed DECKHEAD_SENSORS must stop here: an empty sensor map is a
+      # plan to destroy the fleet.
+      - name: preflight
+        env:
+          AWS_APPLY_ROLE_ARN: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          DECKHEAD_SENSORS: ${{ vars.DECKHEAD_SENSORS }}
+          DECKHEAD_ZONE: ${{ secrets.DECKHEAD_ZONE }}
+          DECKHEAD_ID_HOST: ${{ secrets.DECKHEAD_ID_HOST }}
+          DECKHEAD_LETSENCRYPT_EMAIL: ${{ secrets.DECKHEAD_LETSENCRYPT_EMAIL }}
+          DECKHEAD_ALARM_EMAIL: ${{ secrets.DECKHEAD_ALARM_EMAIL }}
+          CLOUDFLARE_ZONE_ID: ${{ secrets.CLOUDFLARE_ZONE_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          LINODE_TOKEN: ${{ secrets.LINODE_TOKEN }}
+        run: scripts/ci-preflight.sh apply
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: sensor ids for core
+        run: |
+          ids=$(jq -ce 'keys' <<<"$TF_VAR_sensors")
+          echo "TF_VAR_sensor_ids=$ids" >> "$GITHUB_ENV"
+      - name: apply core
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          scripts/tf.sh core init
+          scripts/tf.sh core apply -auto-approve -lock-timeout=5m
+      - name: apply fleet
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          LINODE_TOKEN: ${{ secrets.LINODE_TOKEN }}
+        run: |
+          scripts/tf.sh fleet init
+          scripts/tf.sh fleet apply -auto-approve -lock-timeout=5m
+      - name: sync mgmt node
+        run: scripts/mgmt-sync.sh
+      - name: outputs
+        run: |
+          {
+            echo "### DNS records"
+            echo '```'
+            terraform -chdir=terraform/stacks/core output -json dns_records | jq -r '.[] | "\(.type) \(.name) -> \(.value)"'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

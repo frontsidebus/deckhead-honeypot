@@ -1,0 +1,24 @@
+id: hassh-by-ssh-client
+title: HASSH by SSH client banner
+description: >-
+  SSH client fingerprints grouped by HASSH with the banners seen for each. A HASSH of a library
+  (AsyncSSH, paramiko, Go x/crypto) under an OpenSSH banner is a client lying about what it is.
+index: deckhead-suricata
+query: >-
+  event_type:ssh AND ssh.client.hassh.hash:*
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - ssh.client.hassh.hash
+  - ssh.client.software_version
+  - ssh.client.proto_version
+group_by:
+  - ssh.client.hassh.hash
+  - ssh.client.software_version
+references:
+  - https://github.com/salesforce/hassh
+false_positives:
+  - Legitimate automation built on SSH libraries.
+  - Banner strings are attacker-controlled; HASSH is harder to fake but not impossible.

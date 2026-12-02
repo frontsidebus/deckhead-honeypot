@@ -1,0 +1,16 @@
+# SQS file source for deckhead-decoy: S3 ObjectCreated notifications for
+# raw/decoy/<sensor>/date=.../*.json.gz arrive on the queue; Quickwit fetches each object
+# (gzip is detected from the .gz suffix) and indexes it as NDJSON. Checkpoints in the
+# metastore stop a redelivered notification from indexing the same object twice.
+# Changing params on an existing source can lose those checkpoints, so deploy.sh creates
+# this source when it is absent and never updates it on its own.
+version: 0.7
+source_id: sqs-decoy
+source_type: file
+num_pipelines: 1
+input_format: json
+params:
+  notifications:
+    - type: sqs
+      queue_url: ${SQS_URL_DECOY}
+      message_type: s3_notification

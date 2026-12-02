@@ -1,0 +1,31 @@
+id: llm-api-probes-by-model
+title: LLM API requests by model
+description: >-
+  Requests to the decoy LLM API (OpenAI-compatible and Ollama ports) grouped by the model asked
+  for. Sources hunting for open inference endpoints, and frameworks pointing their own model
+  gateway at harvested keys, both land here.
+index: deckhead-decoy
+query: >-
+  event.kind:llm AND llm.model:*
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - url.path
+  - llm.model
+  - llm.auth_scheme
+  - llm.stream
+  - llm.messages_count
+  - llm.tools_count
+group_by:
+  - llm.model
+  - llm.auth_scheme
+references:
+  - https://labs.cloudsecurityalliance.org/research/csa-research-note-self-funding-agents-ai-gateway-key-harvest/
+  - https://www.elastic.co/security-labs/threat-command/agentic-offensive-frameworks-detection-artex
+false_positives:
+  - >-
+    Mass scanners for exposed Ollama and OpenAI-compatible endpoints. They are abundant and
+    mostly scripted; the model list they try is a useful tool fingerprint, not evidence of an
+    agent.

@@ -1,0 +1,102 @@
+# Quickwit index for apps/decoy events (ARCHITECTURE.md 5.1).
+# Dynamic mode: anything not listed here is still indexed (raw tokenizer, fast) through
+# _dynamic. The explicit mappings pin the type of every field the console aggregates on, so a
+# stray string in a numeric field rejects that one document instead of silently changing the
+# column type, and keep the free-text fields tokenized.
+# deploy.sh rewrites retention.period from RETENTION_DAYS; "180 days" is the default.
+version: 0.7
+index_id: deckhead-decoy
+
+doc_mapping:
+  mode: dynamic
+  timestamp_field: timestamp
+  tag_fields: [sensor]
+  index_field_presence: true
+  field_mappings:
+    - name: timestamp
+      type: datetime
+      input_formats: [rfc3339]
+      output_format: rfc3339
+      fast: true
+      fast_precision: milliseconds
+    - { name: sensor,   type: text, tokenizer: raw, fast: true }
+    - { name: log_type, type: text, tokenizer: raw, fast: true }
+    # raw text, not ip: terms aggregations do not take ip fields
+    - { name: src_ip,   type: text, tokenizer: raw, fast: true }
+    - { name: src_port, type: i64, fast: true }
+    - { name: dst_port, type: i64, fast: true }
+    - { name: tls,      type: bool, fast: true }
+    - { name: persona,  type: text, tokenizer: raw, fast: true }
+    - { name: tags,     type: "array<text>", tokenizer: raw, fast: true }
+    - name: event
+      type: object
+      field_mappings:
+        - { name: kind, type: text, tokenizer: raw, fast: true }
+        - { name: id,   type: text, tokenizer: raw }
+        - { name: duration_ms, type: f64, fast: true }
+    - name: session
+      type: object
+      field_mappings:
+        - { name: id,  type: text, tokenizer: raw, fast: true }
+        - { name: seq, type: i64, fast: true }
+        # f64 so that both 1200 and 1200.5 are accepted; null (first request) is "absent"
+        - { name: gap_ms, type: f64, fast: true }
+    - name: http
+      type: object
+      field_mappings:
+        - { name: version, type: text, tokenizer: raw, fast: true }
+        - name: request
+          type: object
+          field_mappings:
+            - { name: method, type: text, tokenizer: raw, fast: true }
+            - { name: bytes,  type: i64, fast: true }
+            - { name: body,   type: text, tokenizer: default, record: position }
+            - { name: body_sha256, type: text, tokenizer: raw, fast: true }
+            # header_names (ordered list) and headers (object) stay dynamic
+        - name: response
+          type: object
+          field_mappings:
+            - { name: status_code, type: i64, fast: true }
+            - { name: bytes,       type: i64, fast: true }
+    - name: url
+      type: object
+      field_mappings:
+        - { name: path,     type: text, tokenizer: raw, fast: true }
+        - { name: query,    type: text, tokenizer: default, record: position }
+        - { name: original, type: text, tokenizer: default, record: position }
+    - name: user_agent
+      type: object
+      field_mappings:
+        # tokenized for search (user_agent.original:curl), whole value kept for terms aggregations
+        - { name: original, type: text, tokenizer: default, record: position, fast: { normalizer: raw } }
+    - name: bait
+      type: object
+      field_mappings:
+        - { name: served, type: "array<text>", tokenizer: raw, fast: true }
+        - { name: used,   type: "array<text>", tokenizer: raw, fast: true }
+        - { name: kind,   type: text, tokenizer: raw, fast: true }
+    - name: llm
+      type: object
+      field_mappings:
+        - { name: model,       type: text, tokenizer: raw, fast: true }
+        - { name: auth_scheme, type: text, tokenizer: raw, fast: true }
+        - { name: stream,      type: bool, fast: true }
+        - { name: messages_count, type: i64, fast: true }
+        - { name: tools_count,    type: i64, fast: true }
+    - name: mcp
+      type: object
+      field_mappings:
+        - { name: method,         type: text, tokenizer: raw, fast: true }
+        - { name: client_name,    type: text, tokenizer: raw, fast: true }
+        - { name: client_version, type: text, tokenizer: raw, fast: true }
+        - { name: tool,           type: text, tokenizer: raw, fast: true }
+
+indexing_settings:
+  commit_timeout_secs: 30
+
+search_settings:
+  default_search_fields: [url.original, http.request.body, user_agent.original]
+
+retention:
+  period: 180 days
+  schedule: daily

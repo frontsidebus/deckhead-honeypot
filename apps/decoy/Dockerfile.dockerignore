@@ -1,0 +1,9 @@
+# BuildKit uses this file for apps/decoy/Dockerfile whatever the context root is.
+# Only the two trees the image copies are sent to the builder.
+*
+!lib/deckhead_bait/__init__.py
+!lib/deckhead_bait/__main__.py
+!apps/decoy/app/**
+!apps/decoy/requirements.txt
+**/__pycache__
+**/*.pyc

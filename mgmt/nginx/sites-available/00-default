@@ -1,0 +1,14 @@
+# Catch-all: unknown Host headers get 444 (connection closed). The :443 server rejects the
+# TLS handshake, so it needs no certificate and never reveals one for a name it was not asked for.
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name _;
+    return 444;
+}
+server {
+    listen 443 ssl http2 default_server;
+    listen [::]:443 ssl http2 default_server;
+    server_name _;
+    ssl_reject_handshake on;
+}

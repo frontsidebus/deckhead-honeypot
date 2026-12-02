@@ -1,0 +1,36 @@
+# /srv/deckhead/quickwit/quickwit.yaml - single-node Quickwit (all services in one process).
+# REST 7280, gRPC 7281 and cluster gossip (udp 7280) all bind listen_address: loopback only.
+# The REST API has no authentication; nothing but the console and Grafana (both on this
+# host) may reach it, and nginx never proxies to it.
+version: 0.7
+cluster_id: deckhead
+node_id: mgmt
+listen_address: 127.0.0.1
+rest:
+  listen_port: 7280
+data_dir: /quickwit/qwdata
+
+# Index data and the metastore live in S3; credentials come from the instance profile.
+metastore_uri: s3://${INDEX_BUCKET}/metastore
+default_index_root_uri: s3://${INDEX_BUCKET}/indexes
+storage:
+  s3:
+    region: ${AWS_REGION}
+
+indexer:
+  enable_otlp_endpoint: false
+  # local cache of recent splits on the data volume; the defaults assume a 100G disk
+  split_store_max_num_bytes: ${QUICKWIT_SPLIT_STORE_MAX}
+  split_store_max_num_splits: 1000
+
+# Events arrive through the SQS file sources, not the ingest API; keep its queue small.
+ingest_api:
+  max_queue_memory_usage: 256MiB
+  max_queue_disk_usage: 512MiB
+
+searcher:
+  split_cache:
+    max_num_bytes: ${QUICKWIT_SPLIT_CACHE_MAX}
+
+jaeger:
+  enable_endpoint: false

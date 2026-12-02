@@ -1,0 +1,23 @@
+# Cowrie credential database, rendered by sensor/render.py.
+# username:unused:password   ("!" refuses that password, "*" matches any).
+# Lines are tried in order and the first match decides.
+#
+# The per-sensor honey credential: the password that the decoy web app's fake
+# .env advertises as DEPLOY_SSH_PASSWORD (bait placement ssh.password.webenv).
+# Whatever user name is tried with it, the login proves the visitor read that
+# file on this sensor. It opens the emulated shell and nothing else, and it
+# is not valid anywhere outside this container.
+*:x:@@HONEY_SSH_PASSWORD@@
+
+# A few weak pairs, so ordinary brute force also gets a session to observe.
+root:x:!root
+root:x:!123456
+root:x:!/honeypot/i
+root:x:admin123
+root:x:P@ssw0rd
+root:x:toor
+admin:x:admin
+admin:x:admin123
+ubuntu:x:ubuntu
+git:x:git
+postgres:x:postgres

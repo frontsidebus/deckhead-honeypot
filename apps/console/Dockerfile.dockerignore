@@ -1,0 +1,8 @@
+# Applies to builds that use apps/console/Dockerfile with the bundle root as context.
+*
+!lib/
+!apps/console/app/
+!apps/console/requirements.txt
+**/__pycache__
+**/*.pyc
+**/.pytest_cache

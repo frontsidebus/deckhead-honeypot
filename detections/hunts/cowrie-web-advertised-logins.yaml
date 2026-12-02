@@ -1,0 +1,29 @@
+id: cowrie-web-advertised-logins
+title: SSH logins with fleet-advertised credentials
+description: >-
+  SSH and telnet login attempts. The console resolves each username and password against the
+  bait manifest and fills the _bait column with the placement (and the sensor it was planted on)
+  when a token matches. A filled _bait on a login means a credential served by a web, LLM or MCP
+  decoy was carried over to SSH. Bait tokens are derived from a secret seed, so this cannot be a
+  static query; the Tripwires view lists only the matches.
+index: deckhead-cowrie
+query: >-
+  eventid:"cowrie.login.success" OR eventid:"cowrie.login.failed"
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - eventid
+  - username
+  - password
+  - _bait
+annotate: bait
+signal: cross_protocol_pivot
+references:
+  - https://labs.cloudsecurityalliance.org/research/csa-research-note-self-funding-agents-ai-gateway-key-harvest/
+  - https://arxiv.org/abs/2410.13919
+false_positives:
+  - >-
+    Harvest-and-replay scripts that try every secret found in an exposed .env against SSH. The
+    time from serve to use separates them poorly; look at what the session does after login.

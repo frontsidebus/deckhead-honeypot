@@ -1,0 +1,28 @@
+id: llm-requests-with-tools
+title: LLM API requests that declare tools
+description: >-
+  Chat requests that include tool definitions. A caller that sends tools is running an agent
+  loop against the endpoint it found, rather than checking whether the endpoint answers.
+index: deckhead-decoy
+query: >-
+  event.kind:llm AND llm.tools_count:>0
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - url.path
+  - llm.model
+  - llm.tools_count
+  - llm.messages_count
+  - user_agent.original
+group_by:
+  - src_ip
+  - llm.model
+references:
+  - https://labs.cloudsecurityalliance.org/research/csa-research-note-self-funding-agents-ai-gateway-key-harvest/
+  - https://arxiv.org/abs/2605.21956
+false_positives:
+  - >-
+    Proxy and gateway products probing upstream capabilities with a fixed tool-calling test
+    request.

@@ -1,0 +1,108 @@
+%YAML 1.1
+---
+# Deckhead overrides, loaded with `--include` after the suricata.yaml that
+# ships in the pinned image (bootstrap.sh copies that file out of the image,
+# so the defaults always match the engine version).
+#
+# An included file replaces whole top-level sections, it does not merge into
+# them. So only sections we mean to own outright are here (outputs,
+# af-packet, rule files). Single values inside `vars` and `app-layer`
+# (HOME_NET, HTTP_PORTS, ja3/ja4, hassh) are set with --set in compose.yaml,
+# which leaves the rest of those sections at the image defaults.
+
+default-log-dir: /var/log/suricata/
+
+outputs:
+  - eve-log:
+      enabled: yes
+      filetype: regular
+      # Suricata starts a new file itself at the top of every UTC hour. Nothing
+      # ever truncates or renames a file under Vector, which reads eve-*.json
+      # and treats each one as a new file. deckhead-watchdog removes old ones.
+      # Do not go back to one eve.json with logrotate copytruncate: Vector
+      # keeps its old offset in the emptied file and ships nothing until the
+      # file has grown past it (this stopped every sensor after two days).
+      filename: eve-%Y%m%d-%H.json
+      rotate-interval: hour
+      community-id: true
+      community-id-seed: 0
+      xff:
+        enabled: no
+      types:
+        - alert:
+            tagged-packets: no
+            metadata: yes
+            # Request line and headers of the alerting transaction only.
+            # Bodies are captured by the decoy, not here.
+            payload: no
+            payload-printable: no
+            packet: no
+            http-body: no
+            http-body-printable: no
+        - anomaly:
+            enabled: yes
+            types:
+              decode: no
+              stream: no
+              applayer: yes
+        - http:
+            extended: yes
+            # Header values as sent by the client. "authorization" is logged
+            # because which credential an attacker replays is the signal;
+            # every credential on a sensor is bait.
+            custom:
+              - accept
+              - accept-encoding
+              - accept-language
+              - authorization
+              - connection
+              - content-type
+              - cookie
+              - mcp-session-id
+              - mcp-protocol-version
+              - origin
+              - referer
+              - user-agent
+              - x-api-key
+              - x-forwarded-for
+              - x-stainless-arch
+              - x-stainless-lang
+              - x-stainless-os
+              - x-stainless-package-version
+              - x-stainless-retry-count
+              - x-stainless-runtime
+              - x-stainless-runtime-version
+        - dns:
+            version: 3
+        - tls:
+            extended: yes
+            custom:
+              - subject
+              - issuer
+              - serial
+              - fingerprint
+              - sni
+              - version
+              - not_before
+              - not_after
+              - ja3
+              - ja3s
+              - ja4
+              - client_alpns
+              - server_alpns
+              - client_handshake
+        - ssh
+        - flow
+
+af-packet:
+  - interface: default
+    cluster-id: 99
+    cluster-type: cluster_flow
+    defrag: yes
+    tpacket-v3: yes
+
+default-rule-path: /etc/suricata/rules
+
+rule-files:
+  - deckhead.rules
+  - threatdefence/*.rules

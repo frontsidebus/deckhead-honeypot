@@ -1,0 +1,18 @@
+# Accepted findings. Each entry says why; anything not listed fails CI.
+# Both id forms are given because trivy has changed how it prints them.
+
+# Buckets use SSE-S3, not a customer-managed key, so that sensors (which we
+# assume can be compromised) need no KMS permission of any kind.
+AWS-0132
+AVD-AWS-0132
+
+# The alerts topic is unencrypted: CloudWatch alarms cannot publish to a topic
+# encrypted with the AWS-managed SNS key, and alarm text carries no log data.
+AWS-0095
+AVD-AWS-0095
+
+# The mgmt node's egress is limited to 80, 443, DNS and NTP but to any
+# address: Let's Encrypt, package mirrors, registries and the identity
+# provider have no fixed ranges.
+AWS-0104
+AVD-AWS-0104

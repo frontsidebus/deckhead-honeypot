@@ -1,0 +1,15 @@
+# Copy to terraform.tfvars (git-ignored) and adjust.
+
+# Required. Shape: repo:OWNER@OWNER_ID/REPO@REPO_ID. Fetch the real value with
+#   gh api repos/OWNER/REPO/actions/oidc/customization/sub --jq .sub_claim_prefix
+github_sub_claim_prefix = "repo:OWNER@OWNER_ID/REPO@REPO_ID"
+
+# region               = "us-east-1"
+# github_environment   = "production"
+
+# Set false if this account already has a provider for
+# token.actions.githubusercontent.com (an account can only have one).
+# create_oidc_provider = true
+
+# state_noncurrent_version_days  = 90
+# state_kms_deletion_window_days = 30

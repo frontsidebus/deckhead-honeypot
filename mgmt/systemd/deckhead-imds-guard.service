@@ -1,0 +1,17 @@
+[Unit]
+Description=Deckhead: restrict the instance metadata service to root and Quickwit
+Documentation=file:/etc/deckhead/imds-guard.nft
+# In place before any container can start
+Before=docker.service
+Wants=network-pre.target
+After=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/deckhead/imds-guard.nft
+ExecReload=/usr/sbin/nft -f /etc/deckhead/imds-guard.nft
+ExecStop=/usr/sbin/nft delete table inet deckhead_imds
+
+[Install]
+WantedBy=multi-user.target

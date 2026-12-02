@@ -1,0 +1,26 @@
+id: mcp-initialize-by-client
+title: MCP initialize by client name
+description: >-
+  MCP handshakes grouped by the clientInfo the caller declared. The name is self-reported and
+  trivially spoofed, but default names of agent frameworks and coding assistants show up here
+  unmodified more often than not.
+index: deckhead-decoy
+query: >-
+  mcp.method:initialize
+window: 7d
+columns:
+  - timestamp
+  - sensor
+  - src_ip
+  - mcp.client_name
+  - mcp.client_version
+  - user_agent.original
+group_by:
+  - mcp.client_name
+  - mcp.client_version
+references:
+  - https://modelcontextprotocol.io/specification/2025-06-18/basic/lifecycle
+  - https://github.com/ThreatDefence/agentic-attack-detections
+false_positives:
+  - Internet-wide MCP surveys and registries that enumerate servers and never call a tool.
+  - MCP inspector tools run by researchers.

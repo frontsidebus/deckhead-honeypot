@@ -1,0 +1,42 @@
+# Everything is on loopback (host networking). The Quickwit plugin takes one index per data
+# source. Prometheus is the default so that Grafana is useful even if the Quickwit plugin
+# fails to load after an upgrade.
+apiVersion: 1
+datasources:
+  - name: Prometheus
+    uid: prometheus
+    type: prometheus
+    access: proxy
+    url: http://127.0.0.1:9090
+    isDefault: true
+    editable: false
+    jsonData:
+      timeInterval: 30s
+      httpMethod: POST
+  - name: Quickwit decoy
+    uid: quickwit-decoy
+    type: quickwit-quickwit-datasource
+    access: proxy
+    url: http://127.0.0.1:7280/api/v1
+    editable: false
+    jsonData:
+      index: deckhead-decoy
+      logMessageField: url.original
+  - name: Quickwit cowrie
+    uid: quickwit-cowrie
+    type: quickwit-quickwit-datasource
+    access: proxy
+    url: http://127.0.0.1:7280/api/v1
+    editable: false
+    jsonData:
+      index: deckhead-cowrie
+      logMessageField: message
+  - name: Quickwit suricata
+    uid: quickwit-suricata
+    type: quickwit-quickwit-datasource
+    access: proxy
+    url: http://127.0.0.1:7280/api/v1
+    editable: false
+    jsonData:
+      index: deckhead-suricata
+      logMessageField: alert.signature

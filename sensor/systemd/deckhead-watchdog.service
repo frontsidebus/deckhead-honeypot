@@ -1,0 +1,13 @@
+[Unit]
+Description=Deckhead watchdog (stale logs, unhealthy containers, old EVE files)
+Documentation=file:/opt/deckhead/sensor/README.md
+After=docker.service
+
+[Service]
+# See the top of watchdog.py for what a run does. It talks to Docker as root
+# on the host; no container is given the Docker socket.
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/deckhead/sensor/watchdog.py
+TimeoutStartSec=300
+NoNewPrivileges=yes
+PrivateTmp=yes

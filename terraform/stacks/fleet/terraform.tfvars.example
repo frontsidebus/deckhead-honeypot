@@ -1,0 +1,29 @@
+# Copy to terraform.tfvars (gitignored).
+
+region = "us-east-1"
+
+core_state_bucket = "deckhead-tfstate-ACCOUNT_ID"
+core_state_key    = "core/terraform.tfstate"
+core_state_region = "us-east-1"
+
+sensors = {
+  "do-nyc3-01" = {
+    provider = "digitalocean"
+    region   = "nyc3"
+    # No size: the cheapest one with about 2 GB that nyc3 offers when the
+    # droplet is created. Set size = "s-1vcpu-2gb" to insist on one. Either
+    # way a running sensor is never resized.
+  }
+  "li-us-east-01" = {
+    provider = "linode"
+    region   = "us-east"
+    size     = "g6-standard-1"
+    persona  = "default"
+  }
+}
+
+# No admin SSH unless both are set. Leave empty for a sealed fleet.
+admin_cidrs           = []
+admin_ssh_public_keys = []
+# admin_cidrs           = ["192.0.2.10/32"]
+# admin_ssh_public_keys = ["ssh-ed25519 AAAA... operator"]
