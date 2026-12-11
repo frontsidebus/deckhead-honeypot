@@ -103,21 +103,21 @@ def _error(e: ApiError) -> Response:
     return _json({"error": {"code": e.code, "message": e.message}}, e.status)
 
 
-async def _body(request: Request) -> dict[str, Any]:
+async def _body(request: Request, limit: int = config.MAX_BODY_BYTES) -> dict[str, Any]:
     """POST endpoints only read data, but they still refuse anything a cross-site form could send."""
     if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
         raise ApiError(415, "bad_content_type", "Content-Type must be application/json")
     if request.headers.get("sec-fetch-site", "same-origin") not in ("same-origin", "none"):
         raise ApiError(403, "cross_site", "cross-site requests are not accepted")
     length = request.headers.get("content-length", "0")
-    if not length.isdigit() or int(length) > config.MAX_BODY_BYTES:
+    if not length.isdigit() or int(length) > limit:
         raise ApiError(413, "too_large", "request body too large")
     raw = b""
     async for chunk in request.stream():
         raw += chunk
-        if len(raw) > config.MAX_BODY_BYTES:
+        if len(raw) > limit:
             raise ApiError(413, "too_large", "request body too large")
-    return json_object(raw)
+    return json_object(raw, limit)
 
 
 def create_app(
@@ -170,6 +170,12 @@ def create_app(
     async def search(request: Request) -> Any:
         return await svc.search(await _body(request))
 
+    async def ask(request: Request) -> Any:
+        return await svc.ask(await _body(request))
+
+    async def analyse_event(request: Request) -> Any:
+        return await svc.analyse_event(await _body(request, config.EVENT_BODY_BYTES))
+
     async def facets(request: Request) -> Any:
         return await svc.facets(await _body(request))
 
@@ -187,6 +193,21 @@ def create_app(
     async def traffic_map(request: Request) -> Any:
         q = request.query_params
         return await svc.map(q.get("from"), q.get("to"), q.get("limit"))
+
+    async def daily_report(request: Request) -> Any:
+        return await svc.report(request.query_params.get("date"))
+
+    async def daily_report_md(request: Request) -> Response:
+        """The same report as a Markdown file, for a reader that is not this page."""
+        try:
+            r = await svc.report(request.query_params.get("date"))
+        except ApiError as e:
+            return _error(e)
+        except Exception:
+            log.exception("unhandled error in %s", request.url.path)
+            return _error(ApiError(500, "internal", "internal error"))
+        return PlainTextResponse(r["markdown"], media_type="text/markdown; charset=utf-8", headers={
+            "Cache-Control": "no-store", "Content-Disposition": f'attachment; filename="deckhead-report-{r["date"]}.md"'})  # fmt: skip
 
     async def trip(request: Request) -> Any:
         q = request.query_params
@@ -226,11 +247,14 @@ def create_app(
             Route("/api/v1/me", api(me)),
             Route("/api/v1/indexes", api(lambda r: svc.indexes())),
             Route("/api/v1/search", api(search), methods=["POST"]),
+            Route("/api/v1/search/ask", api(ask), methods=["POST"]),
             Route("/api/v1/facets", api(facets), methods=["POST"]),
+            Route("/api/v1/events/analyse", api(analyse_event), methods=["POST"]),
             Route("/api/v1/hunts", api(_sync(svc.hunts))),
             Route("/api/v1/hunts/run", api(run_hunt), methods=["POST"]),
             Route("/api/v1/overview", api(lambda r: svc.overview())),
             Route("/api/v1/fleet", api(lambda r: svc.fleet())),
+            Route("/api/v1/health", api(lambda r: svc.health())),
             Route("/api/v1/brief", api(lambda r: svc.brief())),
             Route("/api/v1/brief/analyse", api(analyse), methods=["POST"]),
             Route("/api/v1/signals", api(signals)),
@@ -239,6 +263,8 @@ def create_app(
             Route("/api/v1/tripwires", api(trip)),
             Route("/api/v1/tripwires/context", api(trip_context)),
             Route("/api/v1/map", api(traffic_map)),
+            Route("/api/v1/report", api(daily_report)),
+            Route("/api/v1/report.md", daily_report_md),
             Mount("/static", StaticWithCache(directory=STATIC), name="static"),
         ],
         exception_handlers={404: not_found, 405: not_allowed},

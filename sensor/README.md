@@ -17,6 +17,7 @@ Read `ARCHITECTURE.md` sections 5 to 8 first. This directory implements them.
 | `deckhead-signer.service` | uid 870 | `aws_signing_helper serve` on `127.0.0.1:9911`. Turns the sensor certificate into one-hour credentials for Vector. |
 | `deckhead-nftables.service` | root | Loads `table inet deckhead`. |
 | `deckhead-watchdog.timer` | root | Every five minutes: restarts unhealthy containers and a Vector that has stopped reading, removes old EVE files. |
+| `deckhead-fingerprint.timer` | root | Every five minutes: hashes what should not change on the sensor and reports it to the raw bucket. |
 
 ## Layout
 
@@ -35,6 +36,7 @@ Read `ARCHITECTURE.md` sections 5 to 8 first. This directory implements them.
 | `sensor/nftables/deckhead.nft` | `/etc/deckhead/deckhead.nft` | Plus rendered `/etc/deckhead/deckhead-local.nft` (admin port, if any). |
 | `sensor/systemd/*` | `/etc/systemd/system/` | Signer, firewall and watchdog units. |
 | `sensor/watchdog.py` | same, under `/opt/deckhead` | Run by `deckhead-watchdog.timer`. |
+| `sensor/fingerprint.py` | same, under `/opt/deckhead` | Run by `deckhead-fingerprint.timer`. |
 | (cloud-init) | `/etc/deckhead/sensor.env`, `/etc/deckhead/pki/sensor.{crt,key}`, `/usr/local/bin/aws_signing_helper` | Written by `terraform/modules/sensor-cloudinit`. |
 | (rendered) | `/etc/deckhead/{compose,decoy,signer}.env`, `/etc/deckhead/tls/{cert,key}.pem` | `decoy.env` holds the bait seed and is root-only. |
 | (runtime) | `/var/log/deckhead/{cowrie,decoy,suricata}`, `/var/lib/deckhead/{cowrie,vector}` | Logs Vector reads; Cowrie state; Vector checkpoints and disk buffers. |
@@ -129,6 +131,38 @@ Vector has not read 15 minutes later. If the raw bucket is unreachable for
 long enough to fill a 512 MB disk buffer, that second rule restarts Vector
 every 15 minutes until it is reachable again; the buffer and the read
 positions are on disk and survive it.
+
+## The fingerprint report
+
+Nobody logs in to a sensor, so the sensor says what it looks like.
+`deckhead-fingerprint.timer` runs `fingerprint.py` every five minutes. It
+hashes the things that should not change between one rebuild and the next:
+
+| Item | What is hashed |
+|---|---|
+| `firewall` | `nft list table inet deckhead`, without packet counters |
+| `images` | the image id of every running container of the stack |
+| `bundle` | every file under `/opt/deckhead` |
+| `config` | every file under `/etc/deckhead` |
+| `units` | every file and link under `/etc/systemd/system` |
+| `accounts` | `/etc/passwd` and `/etc/group` |
+| `access` | `authorized_keys` files, sshd and sudoers configuration, crontabs |
+
+It also reports the TCP ports the host listens on, whether an SSH server is
+running, the kernel release and the boot time. The first report after a
+build is saved as the baseline (`/var/lib/deckhead/fingerprint/`); each later
+report names the items that differ from it. Rebuilding the sensor starts a new
+baseline.
+
+The report is a few hundred bytes of JSON, hashes only, written to
+`raw/health/<sensor id>/latest.json` in the raw bucket with the sensor's own
+credentials. The mgmt node reads it and the console's Overview shows it under
+"Sensor integrity and alarms".
+
+Know what it is worth. It catches drift, a careless change, and anything done
+by something that is not root. Root on the sensor can make it say anything.
+The credential tripwires and the scheduled rebuild do not depend on the
+sensor's word; this does.
 
 ## Troubleshoot
 

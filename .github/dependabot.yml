@@ -1,0 +1,88 @@
+# Dependency updates, as pull requests. Nothing here merges or deploys on its
+# own: a person reviews each one, and CI runs on it without secrets (the
+# deploy workflow skips Dependabot's pull requests).
+#
+# Two things to know before merging one:
+#   - an update under sensor/, apps/decoy/ or lib/ changes the sensor bundle,
+#     so the next deploy replaces every running sensor. Those are grouped and
+#     monthly, to keep that to one replacement;
+#   - pins are by digest or hash as well as version (CONVENTIONS.md,
+#     "Pinning"). Check that an update moved both.
+version: 2
+
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: ci
+    groups:
+      actions:
+        patterns: ["*"]
+
+  # Shared test dependencies and the console: neither is on a sensor.
+  - package-ecosystem: pip
+    directories:
+      - /
+      - /apps/console
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
+    groups:
+      python:
+        patterns: ["*"]
+
+  # The decoy runs on every sensor.
+  - package-ecosystem: pip
+    directory: /apps/decoy
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: deps
+    groups:
+      decoy:
+        patterns: ["*"]
+
+  # Providers, in every stack and module. Lock files are committed and are
+  # updated with the constraint.
+  - package-ecosystem: terraform
+    directories:
+      - /terraform/bootstrap
+      - /terraform/stacks/*
+      - /terraform/modules/*
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
+    groups:
+      terraform:
+        patterns: ["*"]
+
+  # Base images of the two apps.
+  - package-ecosystem: docker
+    directory: /apps/console
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: deps
+  - package-ecosystem: docker
+    directory: /apps/decoy
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: deps
+
+  # Images in the sensor's compose file. The management node's compose file is
+  # a template (mgmt/compose.yaml.tmpl), which Dependabot does not read: its
+  # images are updated by hand.
+  - package-ecosystem: docker-compose
+    directory: /sensor
+    schedule:
+      interval: monthly
+    commit-message:
+      prefix: deps
+    groups:
+      sensor-images:
+        patterns: ["*"]

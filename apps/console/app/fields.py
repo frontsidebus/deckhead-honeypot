@@ -54,3 +54,46 @@ FACET_FIELDS: dict[str, tuple[str, ...]] = {
                           "tls.ja3.hash", "tls.sni", "ssh.client.hassh.hash", "ssh.client.software_version",
                           "http.http_user_agent"),
 }  # fmt: skip
+
+# ---- what a model is told when it writes a query from a question (analyst.py) ----
+# All of it is written here. Field names seen in events are not offered to the model: an event's
+# keys are not ours.
+
+# Fields with the `default` tokenizer (mgmt/quickwit/indexes): a term or phrase matches words in
+# them. Every other field matches its whole value only. A test compares this with the mappings.
+TEXT_FIELDS: dict[str, tuple[str, ...]] = {
+    "deckhead-decoy": ("http.request.body", "url.original", "url.query", "user_agent.original"),
+    "deckhead-cowrie": ("input", "message", "url"),
+    "deckhead-suricata": ("alert.signature", "http.http_user_agent", "http.url"),
+}
+
+ABOUT: dict[str, str] = {
+    "deckhead-decoy": "One event per request to the decoys: a web application, a fake LLM API (OpenAI-style), "
+                      "a fake MCP server and a fake Docker API. Carries the bait fields and the behaviour tags.",
+    "deckhead-cowrie": "The SSH and telnet honeypot: connections, client versions, logins (username, password), "
+                       "the commands typed (`input`) and downloads.",
+    "deckhead-suricata": "Network metadata seen at the sensor: flows, TLS and SSH fingerprints, HTTP, DNS, and IDS alerts.",
+}  # fmt: skip
+
+# Values worth knowing, per field. Not exhaustive.
+VALUES: dict[str, dict[str, tuple[str, ...]]] = {
+    "deckhead-decoy": {
+        "event.kind": ("http", "llm", "mcp", "tcp"),
+        "persona": ("web", "llm", "mcp", "docker", "generic"),
+        "bait.kind": ("canary_fetch", "nonce_echo", "credential_use", "spec_route"),
+        "tags": ("baseline_404", "random_404", "placeholder_input", "corrected_retry", "self_verify", "jwt_alg_none",
+                 "rate_limited"),
+        "mcp.method": ("initialize", "tools/list", "tools/call"),
+    },
+    "deckhead-cowrie": {
+        "eventid": ("cowrie.session.connect", "cowrie.client.version", "cowrie.client.kex", "cowrie.login.success",
+                    "cowrie.login.failed", "cowrie.command.input", "cowrie.command.failed", "cowrie.session.file_download",
+                    "cowrie.session.closed"),
+        "protocol": ("ssh", "telnet"),
+    },
+    "deckhead-suricata": {
+        "event_type": ("alert", "flow", "tls", "ssh", "http", "dns"),
+        "app_proto": ("tls", "ssh", "http", "dns"),
+        "proto": ("TCP", "UDP", "ICMP"),
+    },
+}  # fmt: skip

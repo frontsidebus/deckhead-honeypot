@@ -1,29 +1,33 @@
 """Endpoint logic: turns validated requests into bounded Quickwit searches and shapes the answers.
 
 Every query string sent to Quickwit here is either the analyst's own (search, facets), a hunt from
-disk, or built from constants plus values that passed `validation` (addresses are parsed and quoted),
-or the bait needle queries of `_cowrie_bait`. Those last ones are seed-derived: Quickwit's error
+disk, one a model wrote from the analyst's question (`ask`: checked like a typed one, and run here
+only to count), or built from constants plus values that passed `validation` (addresses are parsed
+and quoted), or the bait needle queries of `_cowrie_bait`. Those last ones are seed-derived: Quickwit's error
 text can quote a query back, so their errors are replaced by a fixed message before they travel.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import ipaddress
 import itertools
+import json
 import logging
 import re
 import time
 from typing import Any, Awaitable, Callable, Iterable
 
-from . import brief, config, fields, hunts, ownaddr, scoring, trafficmap, tripwires
+from . import analyst as model
+from . import brief, config, fields, health, hunts, ownaddr, report, scoring, trafficmap, tripwires
 from .analyst import Analyst
 from .config import INDEXES, LOG_TYPE_BY_INDEX, Settings
-from .events import Event, as_list, as_str, event_id, flatten_keys, get, iso, log_type, normalise_epoch, parse_ts, protocol, sort_events, summary, surface, ts
+from .events import Event, as_list, as_str, event_id, flatten_keys, get, iso, leaves, log_type, normalise_epoch, parse_ts, protocol, sort_events, summary, surface, ts
 from .geo import Geo
 from .quickwit import Quickwit, buckets, metric
 from .scoring import BaitContext
-from .validation import ApiError, bad, field_list, index_name, integer, ip_address, only_keys, query_string, quote, sort_order, time_range
+from .validation import ApiError, bad, field_list, index_name, integer, ip_address, only_keys, query_string, quote, sort_order, time_range, utc_day
 
 BAIT_QUERY = "bait.kind:* OR bait.used:*"
 SERVED_QUERY = "bait.served:*"
@@ -191,6 +195,7 @@ class Service:
         self.geo = geo or Geo(None, None, ("no geolocation database was opened",))
         self._cache = TtlCache(64)
         self._scores = TtlCache(config.SCORE_CACHE_ENTRIES)
+        self._readings = TtlCache(config.EVENT_CACHE_ENTRIES)  # the model's readings of single events
         self._background: set[asyncio.Future[Any]] = set()  # builds nobody waits for (see _ranged)
         self._own: tuple[float, dict[str, tuple[str, ...]]] | None = None  # (learned at, sensor -> own addresses)
         self._own_refresh: asyncio.Future[dict[str, tuple[str, ...]]] | None = None
@@ -436,8 +441,11 @@ class Service:
                 "fields": list(fields.KNOWN_FIELDS[index]), "default_columns": list(fields.DEFAULT_COLUMNS[index]),
                 "facet_fields": list(fields.FACET_FIELDS[index]),
             })  # fmt: skip
+        a = self.analyst
         return {"indexes": out, "limits": {"max_hits": config.MAX_HITS, "max_offset": config.MAX_OFFSET,
-                                           "max_range_s": config.MAX_RANGE_S, "max_query_len": config.MAX_QUERY_LEN}}  # fmt: skip
+                                           "max_range_s": config.MAX_RANGE_S, "max_query_len": config.MAX_QUERY_LEN,
+                                           "max_question_len": config.ASK_TEXT_MAX},
+                "analysis": {"enabled": a.enabled, "model": a.model or None, "problem": a.problem or None}}  # fmt: skip
 
     # ------------------------------------------------------------------ search
     async def _search(self, index: str, query: str, start: int, end: int, limit: int, offset: int, sort: str,
@@ -492,6 +500,103 @@ class Service:
                 else:
                     facets.update(r)
         return {"index": index, "from": start, "to": end, "facets": facets}
+
+    # ------------------------------------------------------------------ what the analyst asks the model for by hand
+    def _model(self) -> Analyst:
+        if not self.analyst.enabled:
+            raise ApiError(409, "analysis_off", self.analyst.problem or "no analysis endpoint is configured")
+        return self.analyst
+
+    @staticmethod
+    def _model_error(e: model.AnalysisError) -> ApiError:
+        if isinstance(e, model.BusyError):
+            return ApiError(429, "analysis_busy", str(e))
+        return ApiError(502, "analysis_failed", str(e))
+
+    async def ask(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A query for the analyst's question, written by the model (analyst.py). Nothing recorded by a
+        sensor is part of the request. The query is run once here, for its count only: one Quickwit
+        refuses goes back to the model with the reason, and the analyst is told how much it matches."""
+        only_keys(body, {"index", "text", "from", "to"})
+        a, index = self._model(), index_name(body.get("index"))
+        text = body.get("text")
+        if not isinstance(text, str) or not config.ASK_TEXT_MIN <= len(text.strip()) <= config.ASK_TEXT_MAX:
+            raise bad(f"text must be {config.ASK_TEXT_MIN} to {config.ASK_TEXT_MAX} characters", "bad_question")
+        if any(ord(c) < 32 and c not in "\t\n\r" for c in text):
+            raise bad("text contains control characters", "bad_question")
+        start, end = time_range(body.get("from"), body.get("to"), self.clock())
+        messages, schema = model.build_query_request(text.strip(), index, self.bait.needles)
+        began = time.monotonic()
+
+        async def check(content: str) -> dict[str, Any]:
+            got = model.parse_query_reply(content)
+            now = int(self.clock()) + 1  # a period the question named ends now, as the picker's presets do
+            lo, hi = (now - got["range_s"], now) if got["range_s"] else (start, end)
+            # the picker's name for it when it has one; any other period is shown as its `from` and `to`
+            got["range"] = next((name for name, s in config.ASK_RANGES.items() if s == got["range_s"]), None)
+            try:
+                d = await self.qw.search(got["index"], query=got["query"], start=lo, end=hi)
+            except ApiError as e:
+                if e.status != 400:
+                    raise
+                raise model.ReplyError("Quickwit refused the query: " + model.clean(e.message, 200)) from None
+            return {**got, "from": lo, "to": hi, "count": d["num_hits"]}
+
+        try:
+            got = await a.ask(messages, schema, "deckhead_query", check, max_tokens=config.ASK_MAX_TOKENS, timeout=config.ASK_TIMEOUT_S)
+        except model.AnalysisError as e:
+            raise self._model_error(e) from None
+        return {**got, "model": a.model, "duration_s": round(time.monotonic() - began, 1)}
+
+    async def analyse_event(self, body: dict[str, Any]) -> dict[str, Any]:
+        """The model's reading of one event the analyst is looking at, with what its source did around
+        it. The event is the document the browser was given by a search; what is sent of it, and what
+        is withheld, is decided here and in analyst.py. A reading is reused for EVENT_CACHE_S."""
+        only_keys(body, {"index", "event"})
+        self._model()
+        index, ev = index_name(body.get("index")), body.get("event")
+        if not isinstance(ev, dict) or not ev:
+            raise bad("event must be a non-empty JSON object", "bad_event")
+        digest = hashlib.sha256(json.dumps(ev, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode()).hexdigest()
+        return await self._readings.get((index, digest), lambda: self._analyse_event(index, ev), config.EVENT_CACHE_S)
+
+    async def _analyse_event(self, index: str, ev: Event) -> dict[str, Any]:
+        a = self.analyst
+        ev = {k: v for k, v in ev.items() if isinstance(k, str) and not k.startswith("_")}
+        pairs = leaves(ev)
+        if not pairs:
+            raise bad("event has no fields", "bad_event")
+        ev["_index"] = index
+        when, ip = ts(ev), _valid_ip(ev.get("src_ip"))
+        before: list[str] = []
+        after: list[str] = []
+        if ip and when is not None and 0 < when <= self.clock() + config.FUTURE_SLACK_S:
+            try:
+                ctx = await self._context(ip, when, config.EVENT_CONTEXT)
+            except ApiError:
+                ctx = None  # the reading is of the event; its surroundings are a help, not a condition
+            if ctx:
+                mine = summary(ev)
+                line = lambda r: f"{r['offset_s']:+.1f}s {r['log_type']} {r['summary']}" + (f" [bait:{r['bait']}]" if r.get("bait") else "")  # noqa: E731
+                same = [r for r in ctx["at_events"] if not (r["log_type"] == log_type(ev) and r["summary"] == mine)]
+                before = [line(r) for r in ctx["before"]]
+                after = [line(r) for r in same[: config.EVENT_CONTEXT] + ctx["after"]]
+        used = [u["placement"] + (f"@{u['planted_sensor']}" if u["planted_sensor"] else "") for u in tripwires.collect_uses([ev], self.bait, {})]
+        own = sorted({u for ips in (await self.own_addresses()).values() for x in ips if (u := ownaddr.unicast(x))}, key=len, reverse=True)
+        loaded, _errors = await asyncio.to_thread(hunts.load_dir, self.settings.hunts_dir)
+        saved = [{"id": h.id, "title": h.title} for h in loaded.values()]
+        messages, schema, sent = model.build_event_request(index, pairs, before, after, used, saved, self.bait.needles, own)
+        began = time.monotonic()
+
+        async def check(content: str) -> dict[str, Any]:
+            return model.parse_event_reply(content, [h["id"] for h in saved])
+
+        try:
+            got = await a.ask(messages, schema, "deckhead_event", check, max_tokens=config.EVENT_MAX_TOKENS, timeout=config.EVENT_TIMEOUT_S)
+        except model.AnalysisError as e:
+            raise self._model_error(e) from None
+        return {**got, "model": a.model, "generated_at": self.clock(), "duration_s": round(time.monotonic() - began, 1),
+                "sent": {"fields": sent, "fields_total": len(pairs), "before": len(before), "after": len(after)}}  # fmt: skip
 
     # ------------------------------------------------------------------ hunts
     def hunts(self) -> dict[str, Any]:
@@ -572,12 +677,13 @@ class Service:
                 errors.setdefault(index, message)
             return d
 
-        ov, fleet, src, trip, clusters = await asyncio.gather(
+        ov, fleet, src, trip, clusters, hl = await asyncio.gather(
             part("overview", self.overview()), part("fleet", self.fleet()), part("sources", self.sources(None, None, config.DEFAULT_SOURCES)),
-            part("tripwires", self.tripwires(None, None)), part("clusters", self._ssh_clusters()),
+            part("tripwires", self.tripwires(None, None)), part("clusters", self._ssh_clusters()), self.health(),
         )  # fmt: skip
         titles = {d.id: d.title for d in scoring.SIGNALS.values()}
-        findings, total = brief.build(sources=src, tripwires=trip, fleet=fleet, overview=ov, clusters=clusters, signal_titles=titles)
+        findings, total = brief.build(sources=src, tripwires=trip, fleet=fleet, overview=ov, clusters=clusters, signal_titles=titles,
+                                      health=hl)  # fmt: skip
         end = int(self.clock()) + 1
         return {"from": end - 86_400, "to": end, "findings": findings, "total": total, "errors": errors}
 
@@ -754,6 +860,10 @@ class Service:
         return {"now": int(now), "lookback_s": config.FLEET_LOOKBACK_S, "stale_after_s": config.FLEET_STALE_S,
                 "own_min_sources": config.OWN_MIN_SOURCES, "sensors": rows, "errors": errors}  # fmt: skip
 
+    async def health(self) -> dict[str, Any]:
+        """Alarm states and sensor fingerprints. One small local file, read on every call: no cache to go stale."""
+        return await asyncio.to_thread(health.load, self.settings.health_file, self.settings.sensor_ids, self.clock())
+
     async def bait_check(self) -> dict[str, Any]:
         return await self._cached(("bait_check",), self._bait_check, config.BAIT_CHECK_TTL_S)
 
@@ -900,6 +1010,46 @@ class Service:
             "bait": {"resolution": bool(self.bait.tokens), "served": tripwires.served_summary(evs, self.placements),
                      "used": tripwires.collect_uses(evs, self.bait, serves)[:200]},
         }  # fmt: skip
+
+    # ------------------------------------------------------------------ the daily report
+    async def report(self, date: Any) -> dict[str, Any]:
+        """One UTC day's agent-likely sources as report.py allows them to be shared, with the same
+        report as Markdown. The last finished day when no date is given."""
+        day, start, end, complete = utc_day(date, self.clock())
+        ttl = config.REPORT_TTL_S if complete else config.REPORT_LIVE_TTL_S
+        return await self._cached(("report", day, complete), lambda: self._report(day, start, end, complete), ttl)
+
+    async def _report(self, day: str, start: int, end: int, complete: bool) -> dict[str, Any]:
+        own = await self.own_addresses()
+        clause = own_clause(own)
+
+        async def total(index: str) -> dict[str, Any]:
+            d = await self.qw.search(index, query=inbound(index, clause), start=start, end=end, aggs={"sources": {"cardinality": {"field": "src_ip"}}})
+            n = metric(d["aggregations"], "sources")
+            return {"events": d["num_hits"], "sources": int(n) if n is not None else None}
+
+        (totals, errors), ranked = await asyncio.gather(self._each_index(total), self._sources(start, end, config.MAX_SOURCES, config.REPORT_TTL_S))
+        errors = {**errors, **ranked["errors"]}
+        # Everything the ranking called strong or likely is looked at in full; the report lists what still is.
+        wanted = [r["src_ip"] for r in ranked["sources"] if r["band"] in report.BANDS]
+        hidden = sorted({u for ips in own.values() for a in ips if (u := ownaddr.unicast(a))}, key=len, reverse=True)
+
+        async def entry(ip: str) -> dict[str, Any] | None:
+            try:
+                d = await self._cached(("source", ip, start, end), lambda: self._source(ip, start, end))
+            except ApiError as e:
+                errors.setdefault("sources", e.message)
+                return None
+            if d["own_address_of"]:
+                return None  # a sensor's own address is not a source, and naming it would place the sensor
+            return report.source_entry(d, self.geo.lookup(ip), self.bait.needles, hidden)
+
+        entries = [e for e in await asyncio.gather(*(entry(ip) for ip in wanted)) if e]
+        out = report.build(
+            date=day, window=(start, start + 86_400), complete=complete, generated_at=iso(self.clock()) or "",
+            sensors=len(self.settings.sensor_ids), totals={LOG_TYPE_BY_INDEX[i]: totals[i] for i in INDEXES if i in totals},
+            ranked=ranked, entries=entries, geo=self.geo.info(), errors=errors)  # fmt: skip
+        return {**out, "markdown": report.markdown(out)}
 
     # ------------------------------------------------------------------ what a source did around one moment
     async def context(self, ip: Any, at: Any, n: Any) -> dict[str, Any]:

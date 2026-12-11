@@ -33,3 +33,8 @@ output "backend_config" {
     use_lockfile = true
   }
 }
+
+output "sensor_regions" {
+  description = "Regions in which the apply role may create AWS sensors."
+  value       = local.sensor_regions
+}

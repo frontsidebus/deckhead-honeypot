@@ -1,0 +1,13 @@
+[Unit]
+Description=Deckhead fingerprint (what this sensor looks like, reported to the raw bucket)
+Documentation=file:/opt/deckhead/sensor/README.md
+After=docker.service deckhead-signer.service network-online.target
+
+[Service]
+# See the top of fingerprint.py for what a run does. It reads the firewall and
+# asks Docker which images run, as root on the host, and sends hashes only.
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/deckhead/sensor/fingerprint.py
+TimeoutStartSec=180
+NoNewPrivileges=yes
+PrivateTmp=yes

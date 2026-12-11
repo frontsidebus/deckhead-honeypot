@@ -115,6 +115,7 @@ def test_expected_tree(root):
                 "etc/nginx/sites-available/00-default", "etc/nginx/sites-available/10-console",
                 "etc/nginx/sites-available/20-grafana", "etc/nginx/sites-available/10-console-acme",
                 "etc/systemd/system/oauth2-proxy@.service", "etc/systemd/system/deckhead-imds-guard.service",
+                "etc/systemd/system/deckhead-health.service", "etc/systemd/system/deckhead-health.timer",
                 "etc/deckhead/imds-guard.nft", "etc/oauth2-proxy/console/oauth2-proxy.cfg",
                 "etc/oauth2-proxy/grafana/oauth2-proxy.cfg", "srv/deckhead/compose.yaml",
                 "srv/deckhead/quickwit/quickwit.yaml", "srv/deckhead/prometheus/prometheus.yml",
@@ -319,10 +320,14 @@ def test_site_is_fully_gated(root, site, host, app_port, o2p_port):
         assert 'proxy_set_header X-Auth-Request-User  "";' in body, name
         assert 'proxy_set_header X-Auth-Request-Email "";' in body, name
         assert "limit_req " in body, name
-        assert ("error_page 401 = @api_unauthorized;" in body) == name.startswith("/api/"), name
+        assert ("error_page 401 = @api_unauthorized;" in body) == ("/api/" in name), name
         if site == "20-grafana":
             assert 'proxy_set_header Authorization "";' in body, name
     assert "limit_req_zone" in text and "limit_conn_zone" in text and "limit_conn " in tls
+    if site == "10-console":
+        # the requests that wait on a model outlast the console's own patience (two attempts of EVENT_TIMEOUT_S)
+        slow = locs["~ ^/api/v1/(search/ask|events/analyse)$"]
+        assert "proxy_read_timeout 300s;" in slow and "proxy_read_timeout 60s;" in locs["/api/"]
     if site == "20-grafana":
         assert "proxy_set_header Upgrade    $http_upgrade;" in locs["/api/live/"]
 
@@ -467,6 +472,18 @@ def test_geo_databases_are_pinned_and_mounted_read_only(compose):
     assert c["environment"]["GEO_COUNTRY_DB"] == "/opt/deckhead/geo/dbip-country-lite.mmdb"
     assert c["environment"]["GEO_ASN_DB"] == "/opt/deckhead/geo/dbip-asn-lite.mmdb"
     assert all(v.endswith(":ro") for v in c["volumes"])   # the console writes nowhere but /tmp
+
+
+def test_health_data_is_mounted_read_only_and_collected_on_the_host(compose, root):
+    console = compose["services"]["console"]
+    assert "/var/lib/deckhead/health:/opt/deckhead/health:ro" in console["volumes"]
+    assert console["environment"]["HEALTH_FILE"] == "/opt/deckhead/health/health.json"
+    assert (root / "var/lib/deckhead/health").is_dir()
+    deploy = (MGMT / "deploy.sh").read_text()
+    assert "systemctl enable --now deckhead-health.timer" in deploy
+    # Only the host and Quickwit may use the instance role; the console must stay out.
+    assert "meta skuid != { 0, 10002 }" in (root / "etc/deckhead/imds-guard.nft").read_text()
+    assert console["user"] == "10001:10001"
 
 
 def test_geo_databases_are_not_committed():

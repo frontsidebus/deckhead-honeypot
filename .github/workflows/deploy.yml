@@ -7,6 +7,18 @@ name: deploy
 #
 # Saved plans are never passed between jobs: they contain the bait seed and
 # the sensor private keys (docs/decisions.md, entry 9).
+#
+# In a repository that is not set up to deploy (a fresh clone, a fork, the
+# public copy) every job is skipped and the run ends green: both jobs need the
+# repository variable AWS_PLAN_ROLE_ARN, which only scripts/bootstrap.sh or an
+# operator sets. Nothing here can be reached from a fork's pull request:
+#   - the trigger is pull_request, never pull_request_target, so a fork's run
+#     gets no secrets and cannot ask for an OIDC token;
+#   - the plan job also skips pull requests whose head is another repository;
+#   - the plan role is read-only and is trusted only for this repository's
+#     pull requests and main; the apply role only for the `production`
+#     environment (terraform/bootstrap/oidc.tf, exact subjects, no wildcards);
+#   - `production` must have required reviewers and allow only main.
 
 on:
   pull_request:
@@ -29,11 +41,16 @@ on:
       - "detections/**"
       - ".github/workflows/deploy.yml"
   workflow_dispatch:
-  # Sensor certificates last 90 days and renew 30 days early, so the fleet
-  # has to be applied at least every 60 days. This run still waits for
-  # approval on the production environment.
+  # Weekly, for two things that only happen when the fleet is applied:
+  #   - the scheduled rebuild: every sensor is replaced by a fresh one once
+  #     its rebuild token is rebuild_every_days old (fleet stack);
+  #   - certificate renewal: sensor certificates last 90 days and renew 30
+  #     only in their last 30 days, so the fleet has to be applied at least
+  #     every 30 days.
+  # Like every run on main, this one is subject to the production
+  # environment's protection rules.
   schedule:
-    - cron: "17 14 1 * *"
+    - cron: "17 14 * * 1"
 
 permissions:
   contents: read
@@ -45,7 +62,13 @@ concurrency:
 
 env:
   TERRAFORM_VERSION: "1.16.3"
-  AWS_REGION: us-east-1
+  # The one AWS region of the bootstrap stack, the state bucket and the core
+  # stack. us-east-1 unless the repository variable DECKHEAD_AWS_REGION names
+  # another (scripts/bootstrap.sh github sets it when bootstrap was applied
+  # elsewhere). AWS sensors are not bound to it: each names its own region.
+  AWS_REGION: ${{ vars.DECKHEAD_AWS_REGION || 'us-east-1' }}
+  TF_VAR_region: ${{ vars.DECKHEAD_AWS_REGION || 'us-east-1' }}
+  TF_VAR_core_state_region: ${{ vars.DECKHEAD_AWS_REGION || 'us-east-1' }}
   TF_IN_AUTOMATION: "true"
   TF_INPUT: "false"
   # Site values are secrets so that they are masked in logs.
@@ -67,9 +90,17 @@ jobs:
     # Same-repo only: fork pull requests get no secrets and no OIDC role.
     # Skipped until the bootstrap stack exists and its role ARN is configured
     # (docs/runbooks/first-deploy.md, step 7).
+    # Dependabot's pull requests are treated like a fork's. The test is on who
+    # opened the pull request, not on github.actor: the actor is whoever
+    # caused the latest event, so a maintainer pushing to such a branch, or
+    # pressing "Update branch", would otherwise run the proposed action and
+    # provider versions with the plan role and the read tokens before anyone
+    # had merged them. Dependency updates are planned on main after the merge.
     if: >-
       vars.AWS_PLAN_ROLE_ARN != '' &&
-      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+      (github.event_name != 'pull_request' ||
+       (github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'))
     permissions:
       contents: read
       id-token: write
@@ -83,6 +114,7 @@ jobs:
         env:
           AWS_PLAN_ROLE_ARN: ${{ vars.AWS_PLAN_ROLE_ARN }}
           DECKHEAD_SENSORS: ${{ vars.DECKHEAD_SENSORS }}
+          DECKHEAD_AWS_REGION: ${{ vars.DECKHEAD_AWS_REGION }}
           DECKHEAD_ZONE: ${{ secrets.DECKHEAD_ZONE }}
           DECKHEAD_ID_HOST: ${{ secrets.DECKHEAD_ID_HOST }}
           DECKHEAD_LETSENCRYPT_EMAIL: ${{ secrets.DECKHEAD_LETSENCRYPT_EMAIL }}
@@ -112,6 +144,9 @@ jobs:
           scripts/tf.sh core plan -lock=false -out="$RUNNER_TEMP/core.tfplan"
           terraform -chdir=terraform/stacks/core show -no-color "$RUNNER_TEMP/core.tfplan" \
             | scripts/plan-summary.sh core >> "$GITHUB_STEP_SUMMARY"
+      # A provider with no sensor in DECKHEAD_SENSORS needs no token: its
+      # secret is then unset, arrives as "" and is never used. AWS sensors
+      # need none at all: they are planned with the role assumed above.
       - name: plan fleet
         env:
           DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN_READ }}
@@ -127,7 +162,9 @@ jobs:
 
   apply:
     needs: plan
-    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    # A skipped plan already skips this job. The variable is named again so
+    # that the guard does not depend on that.
+    if: vars.AWS_PLAN_ROLE_ARN != '' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     environment: production
     permissions:
@@ -144,6 +181,7 @@ jobs:
         env:
           AWS_APPLY_ROLE_ARN: ${{ vars.AWS_APPLY_ROLE_ARN }}
           DECKHEAD_SENSORS: ${{ vars.DECKHEAD_SENSORS }}
+          DECKHEAD_AWS_REGION: ${{ vars.DECKHEAD_AWS_REGION }}
           DECKHEAD_ZONE: ${{ secrets.DECKHEAD_ZONE }}
           DECKHEAD_ID_HOST: ${{ secrets.DECKHEAD_ID_HOST }}
           DECKHEAD_LETSENCRYPT_EMAIL: ${{ secrets.DECKHEAD_LETSENCRYPT_EMAIL }}
@@ -172,12 +210,29 @@ jobs:
           scripts/tf.sh core init
           scripts/tf.sh core apply -auto-approve -lock-timeout=5m
       - name: apply fleet
+        id: fleet
         env:
           DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
           LINODE_TOKEN: ${{ secrets.LINODE_TOKEN }}
         run: |
           scripts/tf.sh fleet init
           scripts/tf.sh fleet apply -auto-approve -lock-timeout=5m
+      # A sensor is replaced by creating the new one first; the old one is
+      # destroyed at the end of the same apply. If something unrelated fails
+      # in between, the old sensors keep running and billing next to the new
+      # ones. Applying only the sensor modules finishes the replacement
+      # whatever else is wrong. The job still fails: this is cleanup, not a fix.
+      # scripts/sensor-targets.sh lists the fleet's sensor_<provider> modules
+      # and fails if it finds none, so this can never become a full apply.
+      - name: finish sensor replacement after a failed fleet apply
+        if: failure() && steps.fleet.conclusion == 'failure'
+        env:
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN }}
+          LINODE_TOKEN: ${{ secrets.LINODE_TOKEN }}
+        run: |
+          targets=$(scripts/sensor-targets.sh)
+          mapfile -t targets <<<"$targets"
+          scripts/tf.sh fleet apply -auto-approve -lock-timeout=5m "${targets[@]}"
       - name: sync mgmt node
         run: scripts/mgmt-sync.sh
       - name: outputs

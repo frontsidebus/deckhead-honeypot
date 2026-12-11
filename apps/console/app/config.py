@@ -73,6 +73,12 @@ OUTBOUND_TOP_PORTS = 5  # destination ports listed per sensor for its own outbou
 # from 32768 up. An event without a source port (ICMP) is neither and stays counted.
 REPLY_SRC_PORT_BELOW = 32_768
 MAX_SENSORS = 100
+
+# Health data written by the mgmt host every two minutes (mgmt/scripts/health.py); a sensor
+# reports its fingerprint every five (sensor/fingerprint.py). Stale means several were missed.
+HEALTH_FILE_MAX_BYTES = 512 * 1024
+HEALTH_FILE_STALE_S = 600
+HEALTH_REPORT_STALE_S = 1_200
 # Quickwit 0.9 aborts an aggregation that produces more than 65,000 buckets, sub-buckets included
 # (searcher `aggregation_bucket_limit`; seen as HTTP 500 at 5,000 addresses x 20 sensors). The map's
 # worst case is MAP_MAX_SOURCES * (1 + MAP_SENSORS_PER_SOURCE) + MAX_SENSORS and must stay below it.
@@ -106,6 +112,35 @@ ANALYST_MEANING_CHARS = 500
 ANALYST_STEP_CHARS = 260
 ANALYST_STEPS = 3
 ANALYST_HUNTS = 2  # saved hunts the model may recommend per finding
+# What the analyst asks the model for by hand, and waits for: a query written from a question
+# (`ASK_*`) and a reading of one event (`EVENT_*`). Both go through analyst.py.
+ASK_TEXT_MIN = 3
+ASK_TEXT_MAX = 400  # characters of the question
+ASK_MAX_TOKENS = 1_024
+ASK_TIMEOUT_S = 90.0  # per attempt, of at most two; nginx allows these two requests 300 s (10-console.tmpl)
+ASK_EXPLANATION_CHARS = 300
+ASK_RANGES: dict[str, int] = {"15m": 900, "1h": 3_600, "6h": 21_600, "24h": 86_400, "7d": 604_800, "30d": 2_592_000}  # the range picker's presets
+ASK_UNITS: dict[str, int] = {"minutes": 60, "hours": 3_600, "days": 86_400}  # a period the question names: an amount of one of these
+ASK_MAX_AMOUNT = 10_000
+ASK_CONCURRENCY = 2  # requests of either kind waiting on the model at once; a third is refused
+EVENT_BODY_BYTES = 128 * 1024  # an event posted for analysis: a decoy event carries up to 16 KiB of request body
+EVENT_FIELDS = 80  # leaf fields of the event that are sent
+EVENT_VALUE_CHARS = 600  # longest value sent, per field
+EVENT_PROMPT_CHARS = 16_000  # the event's fields as sent; fields are dropped from the end to fit
+EVENT_CONTEXT = 8  # events of the same source sent from each side of it, as one-line summaries
+EVENT_MAX_TOKENS = 2_048
+EVENT_TIMEOUT_S = 120.0
+EVENT_SUMMARY_CHARS = 600
+EVENT_CACHE_S = 1_800.0  # how long a reading of one event is reused
+EVENT_CACHE_ENTRIES = 64
+# The daily report (report.py): one UTC day's agent-likely sources, written to be shared.
+REPORT_MAX_SOURCES = 25  # sources listed; the rest of the day's strong and likely ones are counted
+REPORT_VALUE_CHARS = 200  # longest attacker-chosen string (a user agent, a client banner)
+REPORT_FINGERPRINTS_PER_KIND = 5  # per source
+REPORT_MAX_FINGERPRINTS = 60  # in the day's table
+REPORT_MAX_AGE_DAYS = 400  # oldest day that can be asked for
+REPORT_TTL_S = 900.0  # how long a finished day's report is reused; events can still arrive late
+REPORT_LIVE_TTL_S = 60.0  # the same for the day that has not ended
 ANALYST_URL_RE = re.compile(r"^https://[A-Za-z0-9.\-]+(:\d{1,5})?(/[A-Za-z0-9._~\-/]*)?$")
 ANALYST_MODEL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/\-]{0,95}$")
 
@@ -165,6 +200,8 @@ class Settings:
     # DB-IP Lite MMDB files, installed by mgmt/deploy.sh and mounted read-only. Optional: see geo.py.
     geo_country_db: Path = field(default_factory=lambda: Path("/opt/deckhead/geo/dbip-country-lite.mmdb"))
     geo_asn_db: Path = field(default_factory=lambda: Path("/opt/deckhead/geo/dbip-asn-lite.mmdb"))
+    # Alarm states and sensor fingerprints, written on the mgmt host and mounted read-only. Optional: see health.py.
+    health_file: Path = field(default_factory=lambda: Path("/opt/deckhead/health/health.json"))
     # The model that explains the Overview's signals: an OpenAI-compatible /chat/completions endpoint.
     # Optional; all three must be set. The key is sent to that endpoint only and never logged.
     analyst_url: str = ""
@@ -189,5 +226,6 @@ class Settings:
             hunts_dir=Path(e.get("HUNTS_DIR", "/opt/deckhead/detections/hunts")),
             geo_country_db=Path(e.get("GEO_COUNTRY_DB") or "/opt/deckhead/geo/dbip-country-lite.mmdb"),
             geo_asn_db=Path(e.get("GEO_ASN_DB") or "/opt/deckhead/geo/dbip-asn-lite.mmdb"),
+            health_file=Path(e.get("HEALTH_FILE") or "/opt/deckhead/health/health.json"),
             analyst_url=a_url, analyst_model=a_model, analyst_key=a_key, analyst_problem=a_problem,
         )  # fmt: skip

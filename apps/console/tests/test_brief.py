@@ -11,7 +11,7 @@ import pytest
 from conftest import NOW, SEED, SENSORS, run
 from deckhead_console import analyst as analyst_mod
 from deckhead_console import brief, config
-from deckhead_console.analyst import Analyst, AnalysisError, build_request, parse_reply
+from deckhead_console.analyst import Analyst, AnalysisError, build_request, parse_reply, spoken_names
 from deckhead_console.config import Settings, parse_analyst
 from deckhead_console.main import create_app
 from starlette.testclient import TestClient
@@ -198,6 +198,28 @@ def test_a_reply_can_only_name_what_it_was_given_and_is_reduced_to_plain_text():
     ):  # fmt: skip
         with pytest.raises(AnalysisError, match=why):
             parse_reply(broken, aliases, ["honey-credential-use"])
+
+
+def test_an_alias_the_model_writes_in_a_sentence_is_shown_as_what_the_operator_knows():
+    found = [
+        {"id": "bait:198.51.100.1", "subject": {"type": "source", "value": "198.51.100.1"}},
+        {"id": "outbound:sensor-a", "subject": {"type": "sensor", "value": "sensor-a"}},
+        {"id": "cluster:" + "f1" * 16, "subject": {"type": "cluster", "value": "f1" * 16}},
+        {"id": "surge:cowrie", "subject": {"type": "log", "value": "cowrie"}},
+    ]
+    aliases = {f"f{i}": f["id"] for i, f in enumerate(found, 1)}
+    names = spoken_names(found, aliases)
+    assert names == {"f1": "198.51.100.1", "f2": "sensor-a", "f3": "the SSH fingerprint cluster", "f4": "the cowrie surge"}
+    reply = {"headline": "Bait was used (f1) and f2 is talking out.", "assessment": "See f1, f3 and f4. An F5 device, f9 and hassh " + "f1" * 16 + " are not ids.",
+             "findings": [{"id": "f1", "meaning": "f1 read the decoy.", "confidence": "high", "next_steps": ["Compare f1 with f3."]}]}  # fmt: skip
+    out = parse_reply(json.dumps(reply), aliases, [], names)
+    assert out["headline"] == "Bait was used (198.51.100.1) and sensor-a is talking out."
+    assert out["assessment"] == ("See 198.51.100.1, the SSH fingerprint cluster and the cowrie surge. An F5 device, f9 and hassh "
+                                 + "f1" * 16 + " are not ids.")  # fmt: skip
+    assert out["by_id"]["bait:198.51.100.1"]["meaning"] == "198.51.100.1 read the decoy."
+    assert out["by_id"]["bait:198.51.100.1"]["next_steps"] == ["Compare 198.51.100.1 with the SSH fingerprint cluster."]
+    assert "nowhere else" in build_request([], {}, [], [], (1, 2))[0][0]["content"]  # and the model is told not to
+    assert parse_reply(json.dumps(reply), aliases, [])["headline"] == reply["headline"]  # without names, text is left alone
 
 
 @pytest.mark.parametrize("url,model,key,problem", [

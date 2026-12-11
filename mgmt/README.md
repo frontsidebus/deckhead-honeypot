@@ -3,7 +3,7 @@
 Everything that runs on the Deckhead management and telemetry node: one EC2 instance
 (Ubuntu 24.04, reached only through SSM) that indexes what the sensors wrote to S3 and serves
 two web apps to a handful of operators. Sensors have no network path to it; S3 is the only
-hand-off. It follows the walter/covenant edge pattern: nginx `auth_request` + one oauth2-proxy
+hand-off. The edge pattern is nginx `auth_request` + one oauth2-proxy
 instance, one OIDC client and one Pocket ID group per app, certbot http-01 with one ECDSA
 cert per name.
 
@@ -65,6 +65,24 @@ Optional, with defaults: `RETENTION_DAYS` (180), `NO_INGEST_MINUTES` (60),
 `GRAFANA_DEFAULT_ROLE` (`Viewer`; or `Editor`), `QUICKWIT_MEM_LIMIT` (`2g`),
 `QUICKWIT_SPLIT_STORE_MAX` (`10G`), `QUICKWIT_SPLIT_CACHE_MAX` (`5G`).
 
+## Health data for the console
+
+The console container has no AWS credentials: the IMDS guard keeps the
+instance role from every container except Quickwit. Two things it shows can
+only be read with that role, so the host reads them. `deckhead-health.timer`
+runs `scripts/health.py` every two minutes, as root, and it writes
+`/var/lib/deckhead/health/health.json`, which the console mounts read-only:
+
+- the state of every Deckhead CloudWatch alarm, asked for by name (the role
+  may describe alarms named `deckhead-*` and no others);
+- each sensor's latest fingerprint report, `raw/health/<sensor id>/latest.json`
+  in the raw bucket (`sensor/README.md`, "The fingerprint report").
+
+A read that fails is recorded as failed for that part and the file is still
+written, so the console can tell "fine" from "nobody has looked". Reasons go
+to `journalctl -u deckhead-health`. The console marks the data stale after 10
+minutes.
+
 ## Secrets
 
 No secret is in the repo, in the bundle, in user_data or in a world-readable rendered file.
@@ -102,10 +120,11 @@ credentials (the instance role can read `/deckhead/*` but not write it) and need
 API key, obtained with the temporary `STATIC_API_KEY` procedure on the Pocket ID host:
 
 ```bash
-# on the Pocket ID host (walter)
+# on the Pocket ID host. The paths are examples: use the env file and compose file of your
+# own Pocket ID installation.
 K=$(openssl rand -hex 32)
-echo "STATIC_API_KEY=$K" | sudo tee -a /srv/webui/pocket-id.env >/dev/null
-sudo docker compose -f /srv/webui/compose.yaml up -d pocket-id
+echo "STATIC_API_KEY=$K" | sudo tee -a /srv/pocket-id/pocket-id.env >/dev/null
+sudo docker compose -f /srv/pocket-id/compose.yaml up -d pocket-id
 
 # on the workstation: paste the key (no echo); it is read from the environment, never argv
 read -rs POCKETID_API_KEY && export POCKETID_API_KEY
@@ -116,8 +135,8 @@ python3 mgmt/pocketid/bootstrap.py --id-host id.example.test \
 unset POCKETID_API_KEY
 
 # on the Pocket ID host: ALWAYS remove the key again
-sudo sed -i '/^STATIC_API_KEY=/d' /srv/webui/pocket-id.env
-sudo docker compose -f /srv/webui/compose.yaml up -d pocket-id; unset K
+sudo sed -i '/^STATIC_API_KEY=/d' /srv/pocket-id/pocket-id.env
+sudo docker compose -f /srv/pocket-id/compose.yaml up -d pocket-id; unset K
 ```
 
 It is idempotent: existing groups, clients and client-secret parameters are kept (`--rotate`

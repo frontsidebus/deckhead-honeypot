@@ -12,7 +12,7 @@ never by CI: it creates the things CI itself depends on.
 | IAM OIDC provider | `token.actions.githubusercontent.com` | Optional (`create_oidc_provider`); looked up if the account already has one. |
 | IAM role | `deckhead-gha-plan` | Read-only. Assumable from this repo's pull requests and from `main`. |
 | IAM role | `deckhead-gha-apply` | Manages the core and fleet stacks and runs `deckhead-sync` on the mgmt node. Assumable only from the `production` GitHub environment. |
-| IAM policies | `deckhead-gha-read`, `deckhead-gha-apply-{state,ec2,iam,services}` | See `ci_policies.tf`. |
+| IAM policies | `deckhead-gha-read`, `deckhead-gha-apply-{state,ec2,iam,services,sensors}` | See `ci_policies.tf`. `sensors` is what AWS sensors need beyond `ec2`. |
 
 How the CI roles are scoped:
 
@@ -25,6 +25,9 @@ How the CI roles are scoped:
   bucket.
 - EC2 and Roles Anywhere are limited to resources tagged `Project = deckhead`;
   IAM, SQS, SNS, alarms, log groups and parameters to `deckhead`-prefixed names.
+- AWS sensors are plain EC2 and need nothing in IAM: a sensor instance has no
+  instance profile. The statements for them that name resources by ARN are
+  limited to `region` and `sensor_regions`.
 - The apply role is denied any change to `deckhead-gha-*` roles and policies.
 - Known limit: the apply role can create other `deckhead*` roles with any
   inline policy and pass them to EC2. It is only as safe as the GitHub
@@ -38,7 +41,8 @@ How the CI roles are scoped:
 | `github_sub_claim_prefix` | required | `repo:OWNER@OWNER_ID/REPO@REPO_ID`. Get it with `gh api repos/OWNER/REPO/actions/oidc/customization/sub --jq .sub_claim_prefix`. |
 | `github_environment` | `production` | Environment allowed to assume the apply role. |
 | `create_oidc_provider` | `true` | Set `false` if the account already has the GitHub provider. |
-| `region` | `us-east-1` | |
+| `region` | `us-east-1` | Region of the state bucket, and the one the CI roles are scoped to: the core stack must be in it. |
+| `sensor_regions` | `[]` | Regions besides `region` in which the apply role may create AWS sensors. Apply this stack again after changing it, before the deploy that adds a sensor there. |
 | `mgmt_instance_name` | `deckhead-mgmt` | Name tag the apply role may send SSM commands to. |
 | `state_noncurrent_version_days` | `90` | |
 | `state_kms_deletion_window_days` | `30` | |
@@ -66,9 +70,14 @@ rm terraform.tfstate terraform.tfstate.backup  # after checking `terraform plan`
 
 Commit `backend.tf`. `backend.hcl` and `terraform.tfvars` are git-ignored.
 
-Afterwards set the role ARNs (`terraform output plan_role_arn`,
-`apply_role_arn`) as repository variables for the workflows, and create the
-`production` environment with required reviewers.
+Afterwards create the `production` environment with required reviewers, and
+hand the outputs to the workflows. `scripts/bootstrap.sh github` does the
+second part: it sets the repository variables `AWS_PLAN_ROLE_ARN`,
+`AWS_APPLY_ROLE_ARN`, `TF_STATE_BUCKET` and `DECKHEAD_AWS_REGION` (this
+stack's `region`; the workflows use `us-east-1` when it is unset) and the
+secret `TF_STATE_KMS_KEY_ARN`. Setting `AWS_PLAN_ROLE_ARN` is what switches
+the deploy and fleet-audit workflows on, so do it last
+(`docs/runbooks/first-deploy.md`).
 
 ## Verify
 

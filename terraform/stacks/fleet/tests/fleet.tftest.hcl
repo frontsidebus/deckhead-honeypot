@@ -36,8 +36,11 @@ mock_provider "digitalocean" {
     }
   }
 
+  # A numeric id: the assignment of a reserved address takes the droplet id
+  # as a number, and a mock would make up a string.
   mock_resource "digitalocean_droplet" {
     defaults = {
+      id           = "1001"
       ipv4_address = "192.0.2.11"
     }
   }
@@ -66,6 +69,7 @@ override_data {
       artifacts_bucket_name = "deckhead-artifacts-000000000000"
       artifacts_bucket_arn  = "arn:aws:s3:::deckhead-artifacts-000000000000"
       bait_seed             = "testseedtestseedtestseedtestseedtestseedtestseed"
+      alerts_topic_arn      = "arn:aws:sns:us-east-1:000000000000:deckhead-alerts"
       region                = "us-east-1"
     }
   }
@@ -162,6 +166,20 @@ run "two_sensors" {
   }
 }
 
+run "tripwires_know_every_sensor_address" {
+  command = apply
+
+  assert {
+    condition     = output.tripwire_alarms == { call = "deckhead-sensor-credentials-call", origin = "deckhead-sensor-credentials-origin" }
+    error_message = "The fleet has both tripwire alarms."
+  }
+
+  assert {
+    condition     = jsondecode(module.tripwire.event_patterns["origin"]).detail.sourceIPAddress == [{ "anything-but" = ["192.0.2.11", "192.0.2.12"] }]
+    error_message = "A sign-in is expected from each sensor's own address and from nowhere else."
+  }
+}
+
 run "admin_cidrs_without_keys_is_refused" {
   command = plan
 
@@ -209,10 +227,9 @@ run "unknown_provider_is_refused" {
 
   variables {
     sensors = {
-      "do-nyc3-01" = {
-        provider = "aws"
-        region   = "nyc3"
-        size     = "s-1vcpu-2gb"
+      "hz-fsn1-01" = {
+        provider = "hetzner"
+        region   = "fsn1"
       }
     }
   }
@@ -220,7 +237,22 @@ run "unknown_provider_is_refused" {
   expect_failures = [var.sensors]
 }
 
-run "linode_sensor_without_size_is_refused" {
+run "linode_sensor_id_must_fit_a_firewall_label" {
+  command = plan
+
+  variables {
+    sensors = {
+      "li-ap-southeast-aaaaa-01" = {
+        provider = "linode"
+        region   = "ap-southeast"
+      }
+    }
+  }
+
+  expect_failures = [var.sensors]
+}
+
+run "linode_sensor_may_leave_size_out" {
   command = plan
 
   variables {
@@ -232,7 +264,11 @@ run "linode_sensor_without_size_is_refused" {
     }
   }
 
-  expect_failures = [var.sensors]
+  # Linode has no per-region choice to make. Details are in linode.tftest.hcl.
+  assert {
+    condition     = module.sensor_linode["li-us-east-01"].size_for_new == "g6-standard-1"
+    error_message = "A Linode sensor without a size gets the smallest shared plan with 2 GB."
+  }
 }
 
 run "digitalocean_sensor_may_leave_size_out" {
@@ -252,4 +288,69 @@ run "digitalocean_sensor_may_leave_size_out" {
     condition     = module.sensor_digitalocean["do-nyc3-01"].size_for_new == "s-1vcpu-2gb-amd"
     error_message = "A DigitalOcean sensor without a size gets one the region offers."
   }
+}
+
+run "a_reserved_address_is_available_on_both_providers" {
+  command = plan
+
+  variables {
+    sensors = {
+      "do-nyc3-01" = {
+        provider    = "digitalocean"
+        region      = "nyc3"
+        size        = "s-1vcpu-2gb"
+        reserved_ip = true
+      }
+      "li-us-east-01" = {
+        provider    = "linode"
+        region      = "us-east"
+        reserved_ip = true
+      }
+    }
+  }
+
+  # What Linode cannot do is said in an output, not found out during a rebuild.
+  assert {
+    condition     = module.sensor_digitalocean["do-nyc3-01"].replacement_order == "create_before_destroy" && module.sensor_linode["li-us-east-01"].replacement_order == "destroy_before_create"
+    error_message = "A Linode sensor with a reserved IP is the only one replaced destroy-first."
+  }
+}
+
+# The schedule: one token for the whole fleet, half a day short of the period
+# so that a weekly run finds last week's token expired.
+run "sensors_rebuild_on_a_schedule" {
+  command = plan
+
+  assert {
+    condition     = length(time_rotating.rebuild) == 1 && time_rotating.rebuild[0].rotation_hours == 7 * 24 - 12
+    error_message = "By default the rebuild token rotates every week, less half a day."
+  }
+}
+
+run "the_schedule_can_be_turned_off" {
+  command = plan
+
+  variables {
+    rebuild_every_days = 0
+  }
+
+  assert {
+    condition     = length(time_rotating.rebuild) == 0
+    error_message = "rebuild_every_days = 0 means no rebuild token."
+  }
+
+  assert {
+    condition     = module.sensor_digitalocean["do-nyc3-01"].rebuild_token == "off" && module.sensor_linode["li-us-east-01"].rebuild_token == "off"
+    error_message = "With the schedule off every sensor holds the same fixed token."
+  }
+}
+
+run "a_partial_day_is_refused" {
+  command = plan
+
+  variables {
+    rebuild_every_days = 2.5
+  }
+
+  expect_failures = [var.rebuild_every_days]
 }

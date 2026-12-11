@@ -251,6 +251,8 @@ def test_github_needs_confirmation_then_sets_values(box: Path) -> None:
     calls = log(box)
     for name in ("AWS_PLAN_ROLE_ARN", "AWS_APPLY_ROLE_ARN", "TF_STATE_BUCKET"):
         assert f"gh variable set {name} -R owner/deckhead" in calls
+    # The workflows take the core region from this variable; it is the region bootstrap was applied in.
+    assert "gh variable set DECKHEAD_AWS_REGION -R owner/deckhead --body us-east-1" in calls
     assert "gh secret set TF_STATE_KMS_KEY_ARN -R owner/deckhead" in calls
     assert "key/abc" not in calls  # the secret goes over stdin, not argv
     assert (box / "secret").read_text().strip().endswith("key/abc")
@@ -261,3 +263,41 @@ def test_status_changes_nothing(box: Path) -> None:
     assert r.returncode == 0, r.stderr
     assert "not applied yet" in r.stdout
     assert "terraform" not in log(box)
+
+
+@pytest.mark.parametrize("command", ["up", "plan", "apply", "migrate", "backends", "github"])
+def test_a_backend_tf_without_backend_hcl_stops_before_anything_is_written(box: Path, command: str) -> None:
+    # A clone that carries another deployment's backend.tf, or a second checkout of a
+    # bootstrapped repository: the script cannot tell which, so it names both and does nothing.
+    shutil.copy(boot(box) / "backend.tf.example", boot(box) / "backend.tf")
+    r = run(box, command, "--yes")
+    assert r.returncode == 1
+    assert "backend.hcl.example" in r.stderr and "Delete terraform/bootstrap/backend.tf" in r.stderr
+    assert not (boot(box) / "terraform.tfvars").exists()
+    assert "terraform init" not in log(box) and "terraform plan" not in log(box)
+    assert "gh variable set" not in log(box)
+
+
+def test_deleting_a_stray_backend_tf_lets_a_first_bootstrap_run(box: Path) -> None:
+    shutil.copy(boot(box) / "backend.tf.example", boot(box) / "backend.tf")
+    assert run(box, "up", "--yes").returncode == 1
+    (boot(box) / "backend.tf").unlink()
+    r = run(box, "up", "--yes")
+    assert r.returncode == 0, r.stderr
+    # migrate writes the same file back, so the checkout ends with no change to commit for it.
+    assert (boot(box) / "backend.tf").read_text() == (boot(box) / "backend.tf.example").read_text()
+
+
+def test_status_says_when_backend_tf_has_no_backend_hcl(box: Path) -> None:
+    shutil.copy(boot(box) / "backend.tf.example", boot(box) / "backend.tf")
+    r = run(box, "status")
+    assert r.returncode == 0 and "backend.hcl does not" in r.stderr
+    assert "state is in the bucket" not in r.stdout
+
+
+def test_the_example_and_the_tracked_backend_file_are_the_same(box: Path) -> None:
+    # The public copy leaves backend.tf out (.gitattributes) and migrate makes it from the
+    # example. If the two drift, a maintainer's checkout and a new user's would differ.
+    tracked = REPO / "terraform/bootstrap/backend.tf"
+    if tracked.exists():
+        assert tracked.read_text() == (REPO / "terraform/bootstrap/backend.tf.example").read_text()

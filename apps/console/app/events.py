@@ -191,3 +191,23 @@ def flatten_keys(doc: Any, prefix: str = "", out: set[str] | None = None, depth:
     elif prefix:
         out.add(prefix)
     return out
+
+
+def leaves(doc: Any, prefix: str = "", out: list[tuple[str, Any]] | None = None, depth: int = 0) -> list[tuple[str, Any]]:
+    """(dotted name, value) for every leaf of a document, in document order. A list of scalars is one
+    leaf, joined; anything nested deeper than `flatten_keys` goes is left out."""
+    out = [] if out is None else out
+    if isinstance(doc, dict):
+        if depth < 6:
+            for k, v in doc.items():
+                if isinstance(k, str) and not k.startswith("_"):
+                    leaves(v, f"{prefix}.{k}" if prefix else k, out, depth + 1)
+    elif isinstance(doc, list):
+        if doc and all(isinstance(v, dict) for v in doc):
+            for v in doc[:8]:
+                leaves(v, prefix, out, depth + 1)
+        elif doc:
+            out.append((prefix, ", ".join(as_str(v) for v in doc[:40] if not isinstance(v, (dict, list)))))
+    elif prefix and doc is not None and doc != "":
+        out.append((prefix, doc))
+    return out

@@ -1,0 +1,11 @@
+[Unit]
+Description=Deckhead: refresh the console's Health data every two minutes
+Documentation=file:/opt/deckhead/mgmt/README.md
+
+[Timer]
+OnBootSec=2min
+OnCalendar=*:0/2
+AccuracySec=15s
+
+[Install]
+WantedBy=timers.target

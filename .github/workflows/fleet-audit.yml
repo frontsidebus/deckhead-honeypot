@@ -1,0 +1,90 @@
+name: fleet-audit
+
+# Every day: is Deckhead paying for a sensor instance it is not using, on any
+# provider? Read-only.
+# A failed run is the alert: GitHub mails it to whoever last changed this
+# file. See scripts/fleet-audit.sh for what counts as a problem.
+
+on:
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # The region of the core stack, as in deploy.yml. AWS sensors are looked for
+  # there and in the region of every AWS sensor in DECKHEAD_SENSORS.
+  AWS_REGION: ${{ vars.DECKHEAD_AWS_REGION || 'us-east-1' }}
+
+# A group of its own, not the deploy workflow's. GitHub keeps one pending run
+# per group and cancels the older pending one, so in the deploy group this
+# run, queuing behind a running deploy, cancelled a second deploy that was
+# waiting its turn. The audit stays out of a deploy's way by asking instead
+# (scripts/wait-for-deploy.sh).
+concurrency:
+  group: fleet-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    # Twice the 20 minutes wait-for-deploy.sh allows a deploy, and the audit.
+    timeout-minutes: 50
+    # The same switch as the deploy workflow, so that a fresh clone, a fork
+    # and the public copy skip this job: nothing is deployed from them.
+    if: vars.AWS_PLAN_ROLE_ARN != '' && vars.DECKHEAD_SENSORS != ''
+    # id-token lets the job ask GitHub for an OIDC token, which is how it gets
+    # a session of the read-only plan role in AWS. No AWS access key is stored.
+    # actions: read lets it ask whether a deploy run is in progress.
+    permissions:
+      contents: read
+      id-token: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The plan role may only describe things. Its trust covers runs on main,
+      # so a manual run from another branch gets no session: the step is
+      # allowed to fail, and the script then skips AWS when no AWS sensor is
+      # configured and fails when one is.
+      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        continue-on-error: true
+        with:
+          role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+      - name: audit
+        env:
+          # Read-only tokens. One may be left unset when DECKHEAD_SENSORS has
+          # no sensor of that provider: the script then skips the provider and
+          # says so. It fails when a provider that has sensors has no token.
+          # AWS needs none here: the step above put a session in the
+          # environment.
+          DIGITALOCEAN_TOKEN: ${{ secrets.DIGITALOCEAN_TOKEN_READ }}
+          LINODE_TOKEN: ${{ secrets.LINODE_TOKEN_READ }}
+          DECKHEAD_SENSORS: ${{ vars.DECKHEAD_SENSORS }}
+          # Optional, comma-separated: more AWS regions to look in, such as
+          # one whose last sensor was removed.
+          DECKHEAD_AWS_REGIONS: ${{ vars.DECKHEAD_AWS_REGIONS }}
+          # This run's own token, with the job's permissions above: it can
+          # read the list of workflow runs and the repository, nothing more.
+          GITHUB_TOKEN: ${{ github.token }}
+        # `shell: bash` turns on pipefail. Without it the step would report
+        # tee's success and a failed audit would pass.
+        shell: bash
+        # While a deploy replaces a sensor there are two instances of it for
+        # a minute, or none, and the audit would report that. So it waits for
+        # a running deploy first. A deploy can still begin while the audit is
+        # looking, so a finding is checked once more a minute later, after
+        # waiting again; only what is still there then fails the run.
+        run: |
+          for attempt in first second; do
+            scripts/wait-for-deploy.sh
+            rc=0
+            scripts/fleet-audit.sh | tee -a "$GITHUB_STEP_SUMMARY" || rc=$?
+            if [[ $rc -ne 1 || $attempt == second ]]; then exit "$rc"; fi
+            echo "fleet-audit: looking once more in a minute, in case a deploy began meanwhile" | tee -a "$GITHUB_STEP_SUMMARY"
+            sleep 60
+          done
