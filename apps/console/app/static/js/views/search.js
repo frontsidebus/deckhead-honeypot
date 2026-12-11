@@ -1,3 +1,4 @@
+import { eventAnalyser } from "../analysis.js";
 import * as api from "../api.js";
 import { SERIES, histogram } from "../charts.js";
 import { button, el, meter, on, panel } from "../dom.js";
@@ -72,6 +73,51 @@ function queryBox(value, getFields, onSubmit) {
   return { input, node: el("label", { class: "fld grow" }, "Query", el("span", { class: "combo" }, input, list)) };
 }
 
+/* A question in plain language, turned into a query by the model. The query lands in the query box
+   and runs like a typed one; what was asked, and what the model says its query matches, stays above
+   the results until the query is changed. */
+let asked = null; // the last answer of /api/v1/search/ask, kept across the navigation it causes
+
+function askBox(state, analysis, limits, go) {
+  const a = analysis || {};
+  const mine = () => asked && asked.index === state.index && asked.query === state.q;
+  const input = el("input", { type: "text", id: "ask", value: mine() ? asked.text : "", autocomplete: "off", disabled: !a.enabled,
+    maxlength: String(limits.max_question_len || 400),
+    placeholder: a.enabled ? "in plain language: failed ssh logins as root in the last 6 hours" : a.problem || "off: no model endpoint is configured" });
+  const note = el("p", { class: "note", role: "status", "aria-live": "polite" });
+  const paint = () => {
+    note.setAttribute("class", "note");
+    note.textContent = mine()
+      ? `${asked.model || "the model"} wrote the query above for “${asked.text}”${asked.explanation ? ": " + asked.explanation : "."}${asked.range_limited ? " The period asked for is longer than the console searches; the range is the longest it allows." : ""} Read it before relying on what it finds.`
+      : "";
+  };
+  const submit = async () => {
+    const text = input.value.trim();
+    if (!a.enabled || text.length < 3 || btn.disabled) return;
+    btn.disabled = true;
+    btn.textContent = "writing…";
+    note.setAttribute("class", "note");
+    note.textContent = "waiting for the model to write a query…";
+    try {
+      const d = await api.post("/api/v1/search/ask", { index: state.index, text, from: state.range.from, to: state.range.to });
+      asked = { ...d, text };
+      // a period the question named: a preset when it is one, else the exact range it came to
+      const rp = d.range ? { r: d.range } : d.range_s ? { from: d.from, to: d.to } : null;
+      go({ index: d.index, q: d.query, offset: 0, ...(rp ? { rangeParams: rp } : {}) });
+      paint(); // the route did not change when the same query came back
+    } catch (e) {
+      note.setAttribute("class", "note err");
+      note.textContent = e.message;
+    }
+    btn.disabled = false;
+    btn.textContent = "Ask";
+  };
+  const btn = button("Ask", submit, { class: "btn", disabled: !a.enabled, title: a.enabled ? "have the model write a query for this question" : null });
+  on(input, "keydown", (e) => { if (e.key === "Enter") submit(); });
+  paint();
+  return el("div", { class: "ask" }, el("div", { class: "toolbar" }, el("label", { class: "fld grow" }, "Ask", input), btn), note);
+}
+
 function facetPanel(index, state, meta, go) {
   const body = el("div", { text: "" }, el("p", { class: "note", text: "loading facets…" }));
   const p = panel("Facets", { accent: "acc-purple" }, body);
@@ -139,7 +185,8 @@ export async function render(root, route, ctx) {
       rangePicker(state.range, (rp) => go({ rangeParams: rp, offset: 0 })),
       el("label", { class: "fld" }, "Order", sortSel), el("label", { class: "fld" }, "Page", sizeSel),
       button("Run", submit, { class: "btn btn-go" })),
-    el("p", { class: "note", text: "Lucene-style: field:value, \"phrases\", AND / OR / NOT, field:[a TO b], field:IN [a b], field:* for exists. Click a value to filter on it, Alt-click to exclude it." }));
+    el("p", { class: "note", text: "Lucene-style: field:value, \"phrases\", AND / OR / NOT, field:[a TO b], field:IN [a b], field:* for exists. Click a value to filter on it, Alt-click to exclude it." }),
+    askBox(state, cat.analysis, cat.limits, go));
 
   const results = el("div", { class: "stack" }, el("div", { class: "empty", text: "searching…" }));
   const side = el("div", { class: "stack" });
@@ -162,6 +209,6 @@ export async function render(root, route, ctx) {
     panel("Events", { accent: "acc-magenta", tag: el("span", { class: "toolbar" },
         columnPicker(allCols, state.cols, (cols) => go({ cols }, { replace: true })), ...exportButtons(() => d.hits, () => state.cols, state.index)) },
       pager(d.count, d.offset, d.limit, cat.limits.max_offset, (offset) => go({ offset })),
-      hitsTable(d.hits, state.cols, { onFilter })));
+      hitsTable(d.hits, state.cols, { onFilter, analyse: eventAnalyser(state.index, cat.analysis) })));
   side.replaceChildren(facetPanel(state.index, state, meta, (patch) => go({ ...patch, offset: 0 })));
 }

@@ -1,0 +1,24 @@
+# An example, not in force: GitHub reads only a file named CODEOWNERS.
+# To use it, copy it to .github/CODEOWNERS, replace the placeholder teams with
+# real ones and turn on "Require review from Code Owners" for main.
+#
+# The idea: the paths that can reach cloud accounts or attacker-facing code
+# need a review from the people who answer for them. The last matching line
+# wins.
+
+*                           @your-org/deckhead-maintainers
+
+# What CI may do, and with which roles.
+/.github/                   @your-org/deckhead-security
+/terraform/bootstrap/       @your-org/deckhead-security
+/scripts/bootstrap.sh       @your-org/deckhead-security
+
+# What keeps site values and secrets out of the repository.
+/scripts/check-sanitized.sh @your-org/deckhead-security
+/scripts/export-public.sh   @your-org/deckhead-security
+/.gitleaks.toml             @your-org/deckhead-security
+
+# Attacker-facing code and bait (ARCHITECTURE.md section 8).
+/apps/decoy/                @your-org/deckhead-security
+/lib/deckhead_bait/         @your-org/deckhead-security
+/sensor/                    @your-org/deckhead-security

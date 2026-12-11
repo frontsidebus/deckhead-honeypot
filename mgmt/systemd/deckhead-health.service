@@ -1,0 +1,17 @@
+[Unit]
+Description=Deckhead: collect alarm states and sensor fingerprints for the console's Health view
+Documentation=file:/opt/deckhead/mgmt/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Runs on the host because only the host (and Quickwit) may use the instance
+# role: see imds-guard.nft. Read-only everywhere but its own output directory.
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/deckhead/mgmt/scripts/health.py
+TimeoutStartSec=120
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/deckhead/health

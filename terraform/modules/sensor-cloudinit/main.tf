@@ -1,5 +1,6 @@
-# Renders the cloud-config for one sensor. Provider-agnostic: the DigitalOcean
-# and Linode modules take the result as an opaque string.
+# Renders the cloud-config for one sensor. The DigitalOcean, Linode and AWS
+# modules take the result as an opaque string. It is the same for every
+# provider except for one wrapper script on EC2 (local.aws below).
 #
 # The output carries the sensor's private key and the bait seed. It is
 # therefore sensitive in Terraform, readable from the instance metadata
@@ -40,13 +41,21 @@ locals {
 
   admin_enabled = var.admin_ssh_port != null
 
+  # EC2 needs two things done before the shared first-boot script; the wrapper
+  # says what and why. It is added for AWS sensors only, so the user data of
+  # every other sensor is byte for byte what it was (new user data replaces a
+  # sensor).
+  aws = var.sensor_provider == "aws"
+
+  first_boot = local.aws ? "/usr/local/sbin/deckhead-aws-first-boot" : "/usr/local/sbin/deckhead-fetch"
+
   cloud_config = merge(
     {
       ssh_pwauth      = false
       disable_root    = true
       package_update  = false
       package_upgrade = false
-      write_files = [
+      write_files = concat([
         {
           path        = "/etc/deckhead/sensor.env"
           owner       = "root:root"
@@ -71,10 +80,17 @@ locals {
           permissions = "0700"
           content     = local.fetch_script
         },
-      ]
+        ], local.aws ? [
+        {
+          path        = "/usr/local/sbin/deckhead-aws-first-boot"
+          owner       = "root:root"
+          permissions = "0700"
+          content     = file("${path.module}/templates/deckhead-aws-first-boot.sh")
+        },
+      ] : [])
       runcmd = [
         ["chmod", "0700", "/etc/deckhead/pki"],
-        ["/usr/local/sbin/deckhead-fetch"],
+        [local.first_boot],
       ]
     },
     local.admin_enabled ? {

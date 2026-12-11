@@ -13,8 +13,8 @@ variable "sensor_provider" {
   type        = string
 
   validation {
-    condition     = contains(["digitalocean", "linode"], var.sensor_provider)
-    error_message = "sensor_provider must be digitalocean or linode."
+    condition     = contains(["digitalocean", "linode", "aws"], var.sensor_provider)
+    error_message = "sensor_provider must be digitalocean, linode or aws."
   }
 }
 
@@ -186,7 +186,7 @@ variable "signing_helper_sha256" {
 }
 
 variable "max_user_data_bytes" {
-  description = "Upper bound on the rendered user_data. Linode rejects metadata user data over 16 KiB."
+  description = "Upper bound on the rendered user_data. Linode rejects metadata user data over 16 KiB, and so does EC2."
   type        = number
   default     = 12000
 

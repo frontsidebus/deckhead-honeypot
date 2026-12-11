@@ -1,10 +1,11 @@
+import { eventAnalyser } from "../analysis.js";
 import * as api from "../api.js";
 import { SERIES, histogram } from "../charts.js";
 import { button, chip, el, link, logTypeChip, panel, table } from "../dom.js";
 import { int } from "../fmt.js";
 import { buildHash, navigate, rangeParams, rangePicker, resolveRange } from "../state.js";
 import { exportButtons, hitsTable } from "../table.js";
-import { addFilter, pager } from "./search.js";
+import { addFilter, indexes, pager } from "./search.js";
 
 async function list(root, ctx) {
   root.replaceChildren(el("div", { class: "empty", text: "loading hunts…" }));
@@ -30,7 +31,10 @@ async function run(root, route, ctx) {
   const offset = Math.max(0, Number(p.p) || 0);
   root.replaceChildren(el("div", { class: "empty", text: "running hunt…" }));
   const range = explicit ? resolveRange(p) : null;
-  const d = await api.post("/api/v1/hunts/run", { id, ...(range ? { from: range.from, to: range.to } : {}), limit: 100, offset });
+  // the index catalogue says whether a model is configured; a hunt runs without it
+  const [d, cat] = await Promise.all([
+    api.post("/api/v1/hunts/run", { id, ...(range ? { from: range.from, to: range.to } : {}), limit: 100, offset }),
+    indexes().catch(() => null)]);
   if (!ctx.alive()) return;
   const h = d.hunt, lt = h.index.replace("deckhead-", "");
   const shown = range || { from: d.from, to: d.to, preset: h.window };
@@ -57,7 +61,7 @@ async function run(root, route, ctx) {
     groups,
     panel("Matches", { accent: "acc-magenta", tag: el("span", { class: "toolbar" }, ...exportButtons(() => d.hits, () => h.columns, "hunt-" + h.id)) },
       pager(d.count, d.offset, d.limit, 10000, (o) => go({ p: o || null })),
-      hitsTable(d.hits, h.columns, { empty: "no events match this hunt in this range" }))));
+      hitsTable(d.hits, h.columns, { empty: "no events match this hunt in this range", analyse: eventAnalyser(h.index, cat && cat.analysis) }))));
 }
 
 export async function render(root, route, ctx) {

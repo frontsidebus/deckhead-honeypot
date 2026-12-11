@@ -1,7 +1,8 @@
 # Permissions for the CI roles.
 #
 # Layout: one read policy shared by both roles, and apply-only policies split
-# by area because a managed policy is capped at 6,144 characters. Resources
+# by area because a managed policy is capped at 6,144 characters. `sensors`
+# is what AWS sensors need beyond `ec2`, which was written for the mgmt node. Resources
 # are pinned to exact names where the name is known here (buckets), to the
 # `deckhead` name prefix where the service has names in ARNs (IAM, SQS, SNS,
 # alarms, log groups, parameters), and to the `Project = deckhead` tag where
@@ -21,6 +22,7 @@ locals {
   sns_arn  = "arn:${local.partition}:sns:${local.region}:${local.account_id}:deckhead-*"
   cw_arn   = "arn:${local.partition}:cloudwatch:${local.region}:${local.account_id}:alarm:deckhead-*"
   logs_arn = "arn:${local.partition}:logs:${local.region}:${local.account_id}:log-group:/deckhead/*"
+  rule_arn = "arn:${local.partition}:events:${local.region}:${local.account_id}:rule/deckhead-*"
   ra_arn   = "arn:${local.partition}:rolesanywhere:${local.region}:${local.account_id}"
 
   managed_bucket_arns = [
@@ -160,6 +162,12 @@ locals {
         Effect   = "Allow"
         Action   = ["cloudwatch:DescribeAlarms", "cloudwatch:ListTagsForResource"]
         Resource = local.cw_arn
+      },
+      {
+        Sid      = "EventRuleRead"
+        Effect   = "Allow"
+        Action   = ["events:DescribeRule", "events:ListTargetsByRule", "events:ListTagsForResource"]
+        Resource = local.rule_arn
       },
       {
         Sid      = "LogGroupRead"
@@ -544,6 +552,21 @@ locals {
         Resource = local.cw_arn
       },
       {
+        # The sensor tripwire: EventBridge rules on the default bus that watch
+        # CloudTrail for the sensor role doing anything it should not.
+        Sid    = "ManageEventRules"
+        Effect = "Allow"
+        Action = [
+          "events:PutRule",
+          "events:DeleteRule",
+          "events:PutTargets",
+          "events:RemoveTargets",
+          "events:TagResource",
+          "events:UntagResource",
+        ]
+        Resource = local.rule_arn
+      },
+      {
         Sid    = "ManageLogGroups"
         Effect = "Allow"
         Action = [
@@ -610,11 +633,106 @@ locals {
     ]
   }
 
+  # --------------------------------------------------------- apply: sensors
+  #
+  # AWS sensors (fleet stack, modules/sensor-aws and sensor-aws-network) are
+  # plain EC2: a VPC, a security group, an instance and sometimes an Elastic
+  # IP on a network interface of its own. The `ec2` policy above already
+  # allows all of that on resources tagged Project = deckhead, except for two
+  # things added here:
+  #   - network interfaces as resources in their own right (the mgmt node has
+  #     none), and
+  #   - regions. The statements that cannot be scoped by tag name resources by
+  #     ARN, and an ARN names a region. They are repeated for every region
+  #     sensors may be in: `region`, and those in var.sensor_regions.
+  # Nothing here touches IAM: a sensor instance has no instance profile, so
+  # creating one needs no iam:PassRole.
+  sensor_regions = sort(distinct(concat([local.region], var.sensor_regions)))
+
+  in_sensor_regions = { "aws:RequestedRegion" = local.sensor_regions }
+
+  sensor_interface_actions = [
+    "ec2:CreateNetworkInterface",
+    "ec2:DeleteNetworkInterface",
+    "ec2:ModifyNetworkInterfaceAttribute",
+  ]
+
+  apply_sensors_policy = {
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid      = "CreateTaggedSensorInterface"
+        Effect   = "Allow"
+        Action   = "ec2:CreateNetworkInterface"
+        Resource = "*"
+        Condition = {
+          StringEquals = merge(local.project_request_tag.StringEquals, local.in_sensor_regions)
+        }
+      },
+      {
+        # The interface once it exists, and the subnet and security group it
+        # is created in. ModifyInstanceCreditSpecification keeps a burstable
+        # sensor out of "unlimited" mode if that ever drifts.
+        Sid      = "ChangeTaggedSensorInterface"
+        Effect   = "Allow"
+        Action   = concat(local.sensor_interface_actions, ["ec2:ModifyInstanceCreditSpecification"])
+        Resource = "*"
+        Condition = {
+          StringEquals = merge(local.project_resource_tag.StringEquals, local.in_sensor_regions)
+        }
+      },
+      {
+        # As TagOnCreate in the ec2 policy, for every sensor region and with
+        # network interfaces added.
+        Sid      = "TagSensorPartsOnCreate"
+        Effect   = "Allow"
+        Action   = "ec2:CreateTags"
+        Resource = [for r in local.sensor_regions : "arn:${local.partition}:ec2:${r}:*:*/*"]
+        Condition = {
+          StringEquals = {
+            "aws:RequestTag/Project" = "deckhead"
+            "ec2:CreateAction" = [
+              "CreateVpc",
+              "CreateSubnet",
+              "CreateInternetGateway",
+              "CreateRouteTable",
+              "CreateSecurityGroup",
+              "AuthorizeSecurityGroupIngress",
+              "AuthorizeSecurityGroupEgress",
+              "CreateNetworkInterface",
+              "RunInstances",
+              "AllocateAddress",
+            ]
+          }
+        }
+      },
+      {
+        # What RunInstances touches that carries no tag at launch: the public
+        # image, the root volume, and the interface EC2 makes for an instance
+        # that brings none.
+        Sid    = "LaunchUntaggedSensorParts"
+        Effect = "Allow"
+        Action = "ec2:RunInstances"
+        Resource = flatten([for r in local.sensor_regions : [
+          "arn:${local.partition}:ec2:${r}::image/*",
+          "arn:${local.partition}:ec2:${r}:${local.account_id}:network-interface/*",
+          "arn:${local.partition}:ec2:${r}:${local.account_id}:volume/*",
+        ]])
+      },
+      # There is no statement for associating an Elastic IP. A sensor's
+      # address goes on an interface Terraform creates with the Project tag,
+      # so ChangeTaggedDeckhead in the ec2 policy covers the address and the
+      # interface in every region. A statement on network-interface/* would
+      # let the role point a deckhead address at any interface in the account.
+    ]
+  }
+
   apply_policies = {
     state    = local.apply_state_policy
     ec2      = local.apply_ec2_policy
     iam      = local.apply_iam_policy
     services = local.apply_services_policy
+    sensors  = local.apply_sensors_policy
   }
 }
 

@@ -1,5 +1,12 @@
 # Investigate a source
 
+**In plain terms.** The console gives every visiting address (a "source") a
+score for how much it behaved like an AI agent. A score is evidence, not a
+verdict. This runbook is for the analyst who has to decide what a
+high-scoring source really was, and be able to explain the decision to
+someone else. It needs only the console, and nothing here touches a sensor
+or contacts the source. Terms are in the [glossary](../glossary.md).
+
 How to go from "something interesting showed up" to a judgement you can
 defend.
 

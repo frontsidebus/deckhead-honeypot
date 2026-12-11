@@ -53,6 +53,14 @@ locals {
         Resource = "${local.artifacts_bucket_arn}/mgmt/*"
       },
       {
+        # For the console's Health view: mgmt/scripts/health.py asks for the
+        # alarms by name. Read-only, and only alarms named deckhead-*.
+        Sid      = "ReadDeckheadAlarms"
+        Effect   = "Allow"
+        Action   = "cloudwatch:DescribeAlarms"
+        Resource = "arn:${local.partition}:cloudwatch:${local.region}:${local.account_id}:alarm:deckhead-*"
+      },
+      {
         Sid      = "ReadDeckheadParameters"
         Effect   = "Allow"
         Action   = ["ssm:GetParameter", "ssm:GetParameters", "ssm:GetParametersByPath"]

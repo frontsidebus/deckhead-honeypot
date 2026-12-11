@@ -116,3 +116,9 @@ variable "extra_tags" {
   type        = list(string)
   default     = []
 }
+
+variable "rebuild_token" {
+  description = "Any string. The sensor is replaced when it changes; the fleet stack changes it on a schedule."
+  type        = string
+  default     = ""
+}

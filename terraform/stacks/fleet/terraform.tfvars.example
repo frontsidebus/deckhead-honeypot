@@ -17,10 +17,31 @@ sensors = {
   "li-us-east-01" = {
     provider = "linode"
     region   = "us-east"
-    size     = "g6-standard-1"
-    persona  = "default"
+    # No size: g6-standard-1, the smallest shared plan with 2 GB.
+    persona = "default"
+    # reserved_ip = true keeps the address across rebuilds, on any provider
+    # (on AWS it is an Elastic IP). On Linode and AWS the sensor is then dark
+    # for a few minutes at each rebuild; without it the replacement is up
+    # before the old one goes.
   }
+
+  # An AWS sensor: an EC2 instance in a VPC of its own, apart from the mgmt
+  # node's. It has no instance profile and signs in with a certificate like
+  # the others. The id starts with aws-, and region is an AWS region name.
+  # Outside the region above, first allow the region for the CI role:
+  # sensor_regions in terraform/bootstrap.
+  # "aws-us-east-1-01" = {
+  #   provider = "aws"
+  #   region   = "us-east-1"
+  #   # No size: t3.small. Any x86-64 instance type will do; Arm (t4g and the
+  #   # like) is refused.
+  #   # reserved_ip = true
+  # }
 }
+
+# Only with AWS sensors, and only if 10.90.0.0/24 is taken in your account:
+# the range of the sensor VPC (one per region, never routed anywhere).
+# aws_sensor_vpc_cidr = "10.90.0.0/24"
 
 # No admin SSH unless both are set. Leave empty for a sealed fleet.
 admin_cidrs           = []

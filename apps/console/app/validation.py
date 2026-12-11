@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import ipaddress
 import json
 import math
@@ -63,6 +64,28 @@ def time_range(frm: Any, to: Any, now: float, default_s: int = config.DEFAULT_RA
     return start, end
 
 
+def utc_day(v: Any, now: float) -> tuple[str, int, int, bool]:
+    """(date, start, end, complete) for a `YYYY-MM-DD` UTC day; the last finished day when none is given.
+    The day that is still running ends now and is not complete."""
+    today = int(now) // 86_400
+    if v is None or v == "":
+        day = today - 1
+    else:
+        if not isinstance(v, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", v):
+            raise bad("date must be YYYY-MM-DD", "bad_date")
+        try:
+            day = (datetime.date.fromisoformat(v) - datetime.date(1970, 1, 1)).days
+        except ValueError:
+            raise bad("date must be YYYY-MM-DD", "bad_date") from None
+        if day > today:
+            raise bad("date is in the future", "bad_date")
+        if day < today - config.REPORT_MAX_AGE_DAYS:
+            raise bad(f"date is more than {config.REPORT_MAX_AGE_DAYS} days ago", "bad_date")
+    start = day * 86_400
+    complete = day < today
+    return (datetime.date(1970, 1, 1) + datetime.timedelta(days=day)).isoformat(), start, start + 86_400 if complete else int(now) + 1, complete
+
+
 def query_string(v: Any) -> str:
     if v is None:
         return "*"
@@ -110,8 +133,8 @@ def ip_address(v: Any) -> str:
         raise bad("invalid address", "bad_ip") from None
 
 
-def json_object(raw: bytes) -> dict[str, Any]:
-    if len(raw) > config.MAX_BODY_BYTES:
+def json_object(raw: bytes, limit: int = config.MAX_BODY_BYTES) -> dict[str, Any]:
+    if len(raw) > limit:
         raise ApiError(413, "too_large", "request body too large")
     try:
         body = json.loads(raw or b"{}")

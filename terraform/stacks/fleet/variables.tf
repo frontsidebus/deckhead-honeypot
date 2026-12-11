@@ -1,5 +1,5 @@
 variable "region" {
-  description = "AWS region for Roles Anywhere and the bundle upload."
+  description = "AWS region for Roles Anywhere and the bundle upload. It does not decide where AWS sensors run: each names its own region in sensors."
   type        = string
   default     = "us-east-1"
 
@@ -27,7 +27,7 @@ variable "core_state_region" {
 }
 
 variable "sensors" {
-  description = "Sensors keyed by sensor id (<provider>-<region>-<nn>). provider is digitalocean or linode. size is the droplet size slug or Linode type. Leave it out for a DigitalOcean sensor to get the cheapest size with about 2 GB that its region offers when the droplet is created; a running sensor keeps the size it has. Linode sensors must set it."
+  description = "Sensors keyed by sensor id (<provider>-<region>-<nn>). provider is digitalocean, linode or aws, and the id starts with do-, li- or aws-. region is that provider's own name for it (nyc3, us-east, us-east-1); AWS sensors may be in any regions enabled for the account, and the CI role must have been given each one (sensor_regions in terraform/bootstrap). size is the droplet size slug, Linode plan or EC2 instance type and may be left out: a DigitalOcean sensor then gets the cheapest size with about 2 GB that its region offers when the droplet is created, a Linode sensor the smallest shared plan with 2 GB (g6-standard-1), an AWS sensor t3.small. An EC2 instance type has to be x86-64. Either way a running sensor keeps the size it has. reserved_ip keeps the sensor's address across rebuilds (on AWS an Elastic IP); on Linode and AWS that costs a few dark minutes per rebuild, because the old instance has to release the address before the new one can be created with it."
   type = map(object({
     provider    = string
     region      = string
@@ -38,25 +38,37 @@ variable "sensors" {
   default = {}
 
   validation {
-    condition     = alltrue([for id, s in var.sensors : s.provider != "linode" || s.size != null])
-    error_message = "Linode sensors must set size (a Linode type such as g6-standard-1)."
-  }
-
-  validation {
     condition     = alltrue([for id, s in var.sensors : can(regex("^[a-z0-9]+-[a-z0-9]+(-[a-z0-9]+)*-[0-9]{2}$", id)) && length(id) <= 32])
     error_message = "Sensor ids must be <provider>-<region>-<nn>: lowercase [a-z0-9-], ending in two digits, at most 32 characters."
   }
 
   validation {
-    condition     = alltrue([for id, s in var.sensors : contains(["digitalocean", "linode"], s.provider)])
-    error_message = "sensors[*].provider must be digitalocean or linode."
+    condition     = alltrue([for id, s in var.sensors : s.provider != "linode" || length(id) <= 23])
+    error_message = "A Linode sensor id can be at most 23 characters: its firewall is labelled deckhead-<sensor id>, and Linode limits that label to 32."
+  }
+
+  validation {
+    condition     = alltrue([for id, s in var.sensors : contains(["digitalocean", "linode", "aws"], s.provider)])
+    error_message = "sensors[*].provider must be digitalocean, linode or aws."
   }
 
   validation {
     condition = alltrue([for id, s in var.sensors :
-      startswith(id, s.provider == "digitalocean" ? "do-" : "li-")
+      startswith(id, lookup({ digitalocean = "do-", linode = "li-", aws = "aws-" }, s.provider, "?"))
     ])
-    error_message = "Sensor ids start with do- for digitalocean and li- for linode."
+    error_message = "Sensor ids start with do- for digitalocean, li- for linode and aws- for aws."
+  }
+
+  # Said here as well as in the module, because here the message can name the
+  # variable the operator edits.
+  validation {
+    condition     = alltrue([for id, s in var.sensors : s.provider != "aws" || can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", s.region))])
+    error_message = "The region of an aws sensor must be an AWS region name such as us-east-1 (not an availability zone)."
+  }
+
+  validation {
+    condition     = alltrue([for id, s in var.sensors : s.provider != "aws" || s.size == null || !can(regex("^([a-z]+[0-9]+[a-z]*g[a-z]*|a1)\\.", s.size))])
+    error_message = "The size of an aws sensor must be an x86-64 instance type. Arm (Graviton) types such as t4g.small cannot run the sensor's x86-64 binaries."
   }
 }
 
@@ -100,7 +112,7 @@ variable "sensor_cn_pattern" {
 }
 
 variable "cert_validity_hours" {
-  description = "Lifetime of sensor certificates. Apply at least once inside every (validity - early renewal) window or sensors lose S3 access."
+  description = "Lifetime of sensor certificates. Apply at least once every cert_early_renewal_hours (30 days by default) or a certificate can expire and its sensor loses S3 access."
   type        = number
   default     = 2160
 }
@@ -109,6 +121,17 @@ variable "cert_early_renewal_hours" {
   description = "Certificates this close to expiry are reissued on apply, replacing their sensors."
   type        = number
   default     = 720
+}
+
+variable "rebuild_every_days" {
+  description = "Replace every sensor with a fresh one when its last scheduled rebuild is about this many days old. The apply has to run for that to happen: the deploy workflow's weekly run does it. 0 turns the schedule off (and, the first time, rebuilds once more)."
+  type        = number
+  default     = 7
+
+  validation {
+    condition     = var.rebuild_every_days == 0 || (var.rebuild_every_days >= 1 && var.rebuild_every_days == floor(var.rebuild_every_days))
+    error_message = "rebuild_every_days must be 0 or a whole number of days."
+  }
 }
 
 variable "signing_helper_version" {
@@ -127,6 +150,12 @@ variable "digitalocean_ssh_key_ids" {
   description = "DigitalOcean SSH key ids to register on droplets, which stops DigitalOcean emailing a root password. They grant no access: sshd is masked unless admin SSH is configured."
   type        = list(string)
   default     = []
+}
+
+variable "aws_sensor_vpc_cidr" {
+  description = "IPv4 range of the VPC that AWS sensors are put in, one VPC per region that has a sensor. It is separate from the mgmt node's VPC and routed nowhere, so the same range serves every region. Must be inside 10.0.0.0/8. Changing it replaces the VPC and every AWS sensor."
+  type        = string
+  default     = "10.90.0.0/24"
 }
 
 variable "bundle_python" {

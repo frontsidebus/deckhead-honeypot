@@ -435,6 +435,15 @@ EOF
   systemctl enable --now deckhead-watchdog.timer >/dev/null
 }
 
+start_fingerprint() {
+  # Last, on purpose: the first report becomes the baseline that later ones
+  # are compared with, so everything has to be in its final state.
+  install -m 0644 "$SENSOR_DIR/systemd/deckhead-fingerprint.service" /etc/systemd/system/deckhead-fingerprint.service
+  install -m 0644 "$SENSOR_DIR/systemd/deckhead-fingerprint.timer" /etc/systemd/system/deckhead-fingerprint.timer
+  systemctl daemon-reload
+  systemctl enable --now deckhead-fingerprint.timer >/dev/null
+}
+
 # ---------------------------------------------------------------------------
 # Stack
 # ---------------------------------------------------------------------------
@@ -470,6 +479,7 @@ main() {
   make_decoy_cert
   install_housekeeping
   start_stack
+  start_fingerprint
   log "done; containers: $(compose ps --format '{{.Service}}={{.State}}' | paste -sd' ' -)"
 }
 

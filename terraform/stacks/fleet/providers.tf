@@ -10,6 +10,9 @@ provider "aws" {
   }
 }
 
+# AWS sensors use the provider above too, each resource naming its own region
+# (modules/sensor-aws). There is no second configuration to keep in step.
+
 # Tokens come from the environment: DIGITALOCEAN_TOKEN and LINODE_TOKEN.
 # A provider with no sensors makes no API call, so its token may be unset or
 # empty (CI passes an unset secret as ""). Checked with linode 4.10.0 and

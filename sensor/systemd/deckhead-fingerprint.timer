@@ -1,0 +1,12 @@
+[Unit]
+Description=Report the Deckhead sensor fingerprint every five minutes
+Documentation=file:/opt/deckhead/sensor/README.md
+
+[Timer]
+# Wall-clock, two minutes after the watchdog so the two never restart and
+# inspect the same container at once.
+OnCalendar=*:2/5
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

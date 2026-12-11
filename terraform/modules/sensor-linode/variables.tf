@@ -6,6 +6,14 @@ variable "sensor_id" {
     condition     = can(regex("^[a-z0-9]+(-[a-z0-9]+)+$", var.sensor_id)) && length(var.sensor_id) <= 32
     error_message = "sensor_id must be lowercase [a-z0-9-], at most 32 characters."
   }
+
+  # The firewall is labelled deckhead-<sensor id> and Linode allows a firewall
+  # label 32 characters. Without this the plan fails on the label, which does
+  # not say what to change.
+  validation {
+    condition     = length(var.sensor_id) <= 23
+    error_message = "A Linode sensor id can be at most 23 characters: its firewall is labelled deckhead-<sensor id>, and Linode limits that label to 32."
+  }
 }
 
 variable "user_data" {
@@ -64,9 +72,15 @@ variable "region" {
 }
 
 variable "type" {
-  description = "Linode plan. The stack needs about 2 GB of memory."
+  description = "Linode plan. Null keeps the default, the smallest shared plan with the 2 GB the stack needs. Linode offers its shared plans in every region, so there is nothing to choose per region as there is for droplets. Either way the plan only takes effect when an instance is created: a running sensor is never resized."
   type        = string
+  nullable    = false
   default     = "g6-standard-1"
+
+  validation {
+    condition     = can(regex("^g[0-9]+-[a-z0-9]+(-[a-z0-9]+)*$", var.type))
+    error_message = "type must be a Linode plan id such as g6-standard-1."
+  }
 }
 
 variable "image" {
@@ -76,7 +90,7 @@ variable "image" {
 }
 
 variable "reserved_ip" {
-  description = "Reserve an IPv4 address and assign it at creation. IP reservation is not enabled for every Linode account."
+  description = "Reserve an IPv4 address so the address survives a rebuild. It is the instance's primary address, so a rebuild destroys the old instance before creating the new one and the sensor is dark for a few minutes. IP reservation is not enabled for every Linode account."
   type        = bool
   default     = false
 }
@@ -91,4 +105,15 @@ variable "extra_tags" {
   description = "Extra instance tags."
   type        = list(string)
   default     = []
+
+  validation {
+    condition     = alltrue([for t in var.extra_tags : !startswith(t, "deckhead-sensor-")])
+    error_message = "extra_tags must not start with deckhead-sensor-: that prefix names the sensor an instance belongs to."
+  }
+}
+
+variable "rebuild_token" {
+  description = "Any string. The sensor is replaced when it changes; the fleet stack changes it on a schedule."
+  type        = string
+  default     = ""
 }

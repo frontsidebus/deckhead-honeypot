@@ -3,22 +3,23 @@
 Numbered, newest last. Each entry: context, decision, why, and what would
 change it.
 
-## 1. Terraform for infrastructure, walter conventions on the hosts
+## 1. Terraform for infrastructure, plain deploy scripts on the hosts
 
 **Date:** 2026-11-22 · **Status:** accepted
 
-**Context.** Walter is deployed with per-component `deploy.sh` scripts,
-envsubst templates and digest-pinned Compose stacks. It has no Terraform.
-Deckhead needs many short-lived hosts on several providers.
+**Context.** The maintainers' other self-hosted services are deployed with
+per-component `deploy.sh` scripts, envsubst templates and digest-pinned
+Compose stacks, and without Terraform. Deckhead needs many short-lived hosts
+on several providers.
 
-**Decision.** Terraform creates cloud resources. What runs on a host keeps the
-walter shape: an idempotent `deploy.sh` or `bootstrap.sh`, `*.tmpl` files
+**Decision.** Terraform creates cloud resources. What runs on a host keeps
+that shape: an idempotent `deploy.sh` or `bootstrap.sh`, `*.tmpl` files
 rendered with an explicit variable list, pinned images and binaries, secrets
 generated or fetched on the host.
 
 **Why.** Sensors are disposable and multi-provider, which is what Terraform is
-for. Keeping the host layer the same as walter means one set of habits and the
-same offline `--destdir` tests.
+for. Keeping the host layer in a shape the maintainers already use means one
+set of habits and the same offline `--destdir` tests.
 
 **What would change it.** A fleet large enough to want image baking (Packer)
 instead of cloud-init.
@@ -68,21 +69,22 @@ AWS Private CA or an offline key.
 
 **Date:** 2026-11-22 · **Status:** accepted
 
-**Context.** The telemetry apps must be reachable from the web behind Pocket
-ID, as walter's are. Pocket ID already runs on Walter and is published by the
-Covenant edge.
+**Context.** The telemetry apps must be reachable from the web behind OIDC
+sign-in. The operator already runs an OIDC provider (Pocket ID) elsewhere,
+outside Deckhead.
 
-**Decision.** One EC2 instance in the lab account runs nginx, oauth2-proxy,
+**Decision.** One EC2 instance in a dedicated AWS account runs nginx, oauth2-proxy,
 Quickwit, the console, Grafana and Prometheus. It trusts the existing issuer.
 One OIDC client and one group per app. Access for administration is SSM only.
 
 **Why.** An instance profile gives Quickwit S3 and SQS access with no keys. A
-second identity provider would mean a second set of passkeys. Keeping Deckhead
-off the Covenant edge keeps honeypot tooling out of the path of the things
-Covenant protects.
+second identity provider would mean a second set of passkeys. Serving the
+apps from their own node, and not through the reverse proxy that publishes
+the operator's other services, keeps honeypot tooling out of the path of
+those services.
 
-**What would change it.** Wanting Deckhead to keep working when Walter is
-down. Then it needs its own issuer.
+**What would change it.** Wanting Deckhead to keep working when that provider
+is down. Then it needs its own issuer.
 
 ## 5. DNS records are created by hand
 

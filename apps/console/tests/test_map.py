@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import re
 from dataclasses import replace
 
 import pytest
@@ -200,17 +201,25 @@ def test_sensor_ids_resolve_to_their_region():
     assert geodata.sensor_place("li-us-east-01") == {"provider": "linode", "region": "us-east", "lat": 40.7, "lon": -74.17}
     assert geodata.sensor_place("li-us-iad-2-07")["region"] == "us-iad-2" and geodata.sensor_place("li-us-iad-2-07")["lat"] == 38.9
     assert geodata.sensor_place("li-ap-south-12")["lat"] == geodata.sensor_place("do-sgp1-01")["lat"]
-    for unknown, provider, region in (("do-mars1-01", "digitalocean", "mars1"), ("aws-us-east-1-01", "aws", "us-east-1"),
+    # An AWS sensor id has a region with dashes and a digit of its own (aws-<region>-<nn>).
+    assert geodata.sensor_place("aws-us-east-1-01") == {"provider": "aws", "region": "us-east-1", "lat": 38.9, "lon": -77.01}
+    assert geodata.sensor_place("aws-eu-central-1-02")["lat"] == geodata.sensor_place("do-fra1-01")["lat"]
+    assert geodata.sensor_place("aws-ap-southeast-2-01")["region"] == "ap-southeast-2"
+    for unknown, provider, region in (("do-mars1-01", "digitalocean", "mars1"), ("aws-mars-north-1-01", "aws", "mars-north-1"),
+                                      ("hz-fsn1-01", "hz", "fsn1"),
                                       ("li-nyc3-01", "linode", "nyc3"), ("weird", "weird", ""), ("do-01", "digitalocean", "")):  # fmt: skip
         assert geodata.sensor_place(unknown) == {"provider": provider, "region": region, "lat": None, "lon": None}, unknown
     do = "nyc1 nyc3 sfo2 sfo3 ams3 sgp1 lon1 fra1 tor1 blr1 syd1".split()
     li = "us-east us-central us-west us-southeast ca-central eu-west eu-central ap-south ap-northeast ap-southeast ap-west".split()
-    for prefix, slugs in (("do", do), ("li", li)):
+    aws = "us-east-1 us-east-2 us-west-1 us-west-2 ca-central-1 sa-east-1 eu-west-1 eu-west-2 eu-west-3 eu-central-1 eu-north-1".split()
+    aws += "ap-south-1 ap-northeast-1 ap-northeast-2 ap-northeast-3 ap-southeast-1 ap-southeast-2".split()  # the regions that need no opt-in
+    for prefix, slugs in (("do", do), ("li", li), ("aws", aws)):
         for slug in slugs:
             place = geodata.sensor_place(f"{prefix}-{slug}-01")
             assert place["lat"] is not None and -90 <= place["lat"] <= 90 and -180 <= place["lon"] <= 180, slug
     for (prefix, slug), (city, lat, lon) in geodata.REGIONS.items():
         assert prefix in geodata.PROVIDERS and config.SENSOR_ID_RE.match(f"{prefix}-{slug}-01") and city
+        assert prefix != "aws" or re.fullmatch(r"[a-z]{2}(-[a-z]+)+-[0-9]", slug), "an AWS region name, as the fleet stack requires"
         assert -90 <= lat <= 90 and -180 <= lon <= 180
 
 

@@ -204,3 +204,162 @@ run "unsafe_bait_seed_is_refused" {
 
   expect_failures = [var.bait_seed]
 }
+
+# --- EC2 ---------------------------------------------------------------------
+#
+# An AWS sensor gets the same cloud-config plus one wrapper script. The other
+# providers' user data must not change because AWS was added: new user data
+# replaces a sensor.
+
+run "an_aws_sensor_gets_the_same_files_and_one_wrapper" {
+  command = apply
+
+  module {
+    source = "../../modules/sensor-cloudinit"
+  }
+
+  variables {
+    sensor_id       = "aws-us-east-1-01"
+    sensor_provider = "aws"
+  }
+
+  assert {
+    condition = toset([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.path]) == toset([
+      "/etc/deckhead/sensor.env", "/etc/deckhead/pki/sensor.crt", "/etc/deckhead/pki/sensor.key", "/usr/local/sbin/deckhead-fetch",
+      "/usr/local/sbin/deckhead-aws-first-boot",
+    ])
+    error_message = "An AWS sensor gets the four contract files and the EC2 wrapper."
+  }
+
+  assert {
+    condition = alltrue([for f in yamldecode(nonsensitive(output.user_data)).write_files :
+      f.owner == "root:root" && contains(["0600", "0700"], f.permissions)
+    ])
+    error_message = "Every file cloud-init writes is root-only."
+  }
+
+  assert {
+    condition     = yamldecode(nonsensitive(output.user_data)).runcmd == [["chmod", "0700", "/etc/deckhead/pki"], ["/usr/local/sbin/deckhead-aws-first-boot"]]
+    error_message = "cloud-init runs the wrapper and nothing after it."
+  }
+
+  assert {
+    condition     = strcontains(one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/etc/deckhead/sensor.env"]), "SENSOR_PROVIDER=aws\n")
+    error_message = "The sensor is told which provider it is on."
+  }
+
+  assert {
+    condition     = output.user_data_bytes < 12000
+    error_message = "user_data must stay under 12 kB (EC2's limit is 16 KiB)."
+  }
+
+  assert {
+    condition     = !can(regex("(AKIA|ASIA)[0-9A-Z]{16}|(?i)aws_secret_access_key|aws_access_key_id|aws_session_token", nonsensitive(output.user_data)))
+    error_message = "An AWS sensor's user_data carries no AWS credentials either: it signs in with its certificate."
+  }
+}
+
+run "the_ec2_wrapper_fails_closed_and_ends_in_the_shared_fetch" {
+  command = apply
+
+  module {
+    source = "../../modules/sensor-cloudinit"
+  }
+
+  variables {
+    sensor_id       = "aws-us-east-1-01"
+    sensor_provider = "aws"
+  }
+
+  assert {
+    condition     = strcontains(one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-aws-first-boot"]), "\nset -euo pipefail\n")
+    error_message = "The wrapper must stop at the first error."
+  }
+
+  assert {
+    condition     = endswith(one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-aws-first-boot"]), "\n/usr/local/sbin/deckhead-fetch\n")
+    error_message = "The wrapper ends by running the same fetch script every sensor runs."
+  }
+
+  assert {
+    # A token from a PUT, then the address with that token: version 2 only.
+    condition     = length(regexall("(?s)-X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: [0-9]+' \"\\$md/api/token\".*-H \"X-aws-ec2-metadata-token: \\$token\" \"\\$md/meta-data/public-ipv4\"", one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-aws-first-boot"]))) == 1
+    error_message = "The public address is asked of the metadata service with a session token (IMDSv2), which is all the instance allows."
+  }
+
+  assert {
+    condition     = !can(regex("security-credentials|iam/|curl[^\n|]*\\|\\s*(ba)?sh|--insecure|\\s-k\\s", one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-aws-first-boot"])))
+    error_message = "The wrapper reads one address from the metadata service: no credentials, no pipe-to-shell."
+  }
+
+  assert {
+    condition     = length(regexall("http://", one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-aws-first-boot"]))) == 1 && strcontains(one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-aws-first-boot"]), "md=http://169.254.169.254/latest\n")
+    error_message = "The only plain-HTTP address in the wrapper is the link-local metadata service."
+  }
+
+  assert {
+    # Disabled stops it now and at the next boot; masked stops anything else
+    # from starting it. Both lines have to be there.
+    condition = alltrue([
+      for needle in [
+        "systemctl disable --now snap.amazon-ssm-agent.amazon-ssm-agent.service",
+        "systemctl mask snap.amazon-ssm-agent.amazon-ssm-agent.service",
+      ] : strcontains(one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-aws-first-boot"]), needle)
+    ])
+    error_message = "The wrapper disables and masks the Systems Manager agent of Ubuntu's EC2 image, so the account cannot be given a shell on a sensor."
+  }
+
+  assert {
+    # Every download goes through the one function that runs curl, so the
+    # flags on that line are the flags of every download.
+    condition     = length(regexall("curl -fsS --proto '=https' --tlsv1\\.2 ", one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-fetch"]))) == 1 && length(regexall("curl -", one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-fetch"]))) == 1
+    error_message = "The fetch script runs curl in one place, and it accepts HTTPS with TLS 1.2 or later and nothing else."
+  }
+}
+
+run "other_providers_do_not_get_the_ec2_wrapper" {
+  command = apply
+
+  module {
+    source = "../../modules/sensor-cloudinit"
+  }
+
+  variables {
+    sensor_id       = "do-nyc3-01"
+    sensor_provider = "digitalocean"
+  }
+
+  assert {
+    condition     = length(yamldecode(nonsensitive(output.user_data)).write_files) == 4 && !strcontains(nonsensitive(output.user_data), "deckhead-aws-first-boot")
+    error_message = "A DigitalOcean sensor's user_data has no trace of the EC2 wrapper."
+  }
+
+  # The whole document, written out as it was before AWS support existed. If
+  # this fails, the change replaces every running DigitalOcean and Linode
+  # sensor: mean it, and say so in the pull request.
+  assert {
+    condition = yamldecode(nonsensitive(output.user_data)) == {
+      ssh_pwauth      = false
+      disable_root    = true
+      package_update  = false
+      package_upgrade = false
+      write_files     = yamldecode(nonsensitive(output.user_data)).write_files
+      runcmd          = [["chmod", "0700", "/etc/deckhead/pki"], ["/usr/local/sbin/deckhead-fetch"]]
+    }
+    error_message = "The cloud-config of a non-AWS sensor has exactly the keys and commands it had before."
+  }
+}
+
+run "an_unknown_provider_is_refused" {
+  command = plan
+
+  module {
+    source = "../../modules/sensor-cloudinit"
+  }
+
+  variables {
+    sensor_provider = "hetzner"
+  }
+
+  expect_failures = [var.sensor_provider]
+}

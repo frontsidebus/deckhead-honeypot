@@ -1,0 +1,8 @@
+# Files that stay out of `git archive`, and so out of the public copy made by
+# scripts/export-public.sh and out of scripts/secrets-scan.sh.
+#
+# backend.tf is written by `scripts/bootstrap.sh migrate` and committed by the
+# deployment that ran it. bootstrap.sh reads its presence as "this account is
+# already bootstrapped", so a copy that carried it could not run a first
+# bootstrap. backend.tf.example is the published form.
+terraform/bootstrap/backend.tf export-ignore

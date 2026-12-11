@@ -13,9 +13,20 @@ locals {
 
   repo_root = abspath("${path.module}/../../..")
 
-  sensor_ids = sort(keys(var.sensors))
-  do_sensors = { for id, s in var.sensors : id => s if s.provider == "digitalocean" }
-  li_sensors = { for id, s in var.sensors : id => s if s.provider == "linode" }
+  sensor_ids  = sort(keys(var.sensors))
+  do_sensors  = { for id, s in var.sensors : id => s if s.provider == "digitalocean" }
+  li_sensors  = { for id, s in var.sensors : id => s if s.provider == "linode" }
+  aws_sensors = { for id, s in var.sensors : id => s if s.provider == "aws" }
+
+  # One sensor network per AWS region that has a sensor. The types are passed
+  # so that the subnet lands in a zone that offers them; the default is named
+  # here because a sensor with no size gets it (modules/sensor-aws).
+  aws_default_instance_type = "t3.small"
+  aws_sensor_regions = {
+    for region in distinct([for id, s in local.aws_sensors : s.region]) : region => sort(distinct([
+      for id, s in local.aws_sensors : coalesce(s.size, local.aws_default_instance_type) if s.region == region
+    ]))
+  }
 
   admin_enabled  = length(var.admin_cidrs) > 0
   admin_ssh_port = local.admin_enabled ? var.admin_ssh_port : null
@@ -29,7 +40,7 @@ locals {
 
 # --- Sensor bundle ----------------------------------------------------------
 #
-# ARCHITECTURE.md says archive_file. That cannot be used here: with `source`
+# archive_file cannot be used here (ARCHITECTURE.md section 4): with `source`
 # blocks it only takes text through file(), and with source_dir it takes one
 # directory, cannot keep three top-level names and writes host-dependent
 # metadata. scripts/build_bundle.py (same behaviour as the core stack's copy)
@@ -131,6 +142,35 @@ module "cloudinit" {
   signing_helper_sha256  = var.signing_helper_sha256
 }
 
+# --- Scheduled rebuild ------------------------------------------------------
+#
+# A sensor is attacker-facing and nobody can log in to it, so the cheapest
+# answer to "is it still clean?" is to throw it away regularly. time_rotating
+# is recreated by the first plan after its rotation time has passed; its new
+# id is the rebuild token, and each sensor module replaces its instance when
+# the token changes. The new instance is created before the old one is
+# destroyed, so the sensor id is never dark. The exceptions are a Linode or
+# AWS sensor with a reserved IP, which is dark for a few minutes
+# (modules/sensor-linode and modules/sensor-aws say why).
+#
+# Half a day is taken off the period: the workflow runs at the same time every
+# week, and a token created during last week's run would otherwise be a few
+# minutes short of expiring and wait a whole further week.
+#
+# Adding this to a running fleet replaces nothing: the first token is only
+# recorded. Raw logs are in S3 and the index is on the mgmt node, so a rebuild
+# loses at most what Vector had not shipped yet (its batches close after 60 s).
+
+resource "time_rotating" "rebuild" {
+  count = var.rebuild_every_days > 0 ? 1 : 0
+
+  rotation_hours = var.rebuild_every_days * 24 - 12
+}
+
+locals {
+  rebuild_token = var.rebuild_every_days > 0 ? time_rotating.rebuild[0].id : "off"
+}
+
 # --- Sensors ----------------------------------------------------------------
 
 module "sensor_digitalocean" {
@@ -142,6 +182,7 @@ module "sensor_digitalocean" {
   size           = each.value.size
   reserved_ip    = each.value.reserved_ip
   user_data      = module.cloudinit[each.key].user_data
+  rebuild_token  = local.rebuild_token
   admin_cidrs    = var.admin_cidrs
   admin_ssh_port = var.admin_ssh_port
   ssh_key_ids    = var.digitalocean_ssh_key_ids
@@ -156,6 +197,61 @@ module "sensor_linode" {
   type           = each.value.size
   reserved_ip    = each.value.reserved_ip
   user_data      = module.cloudinit[each.key].user_data
+  rebuild_token  = local.rebuild_token
   admin_cidrs    = var.admin_cidrs
   admin_ssh_port = var.admin_ssh_port
+}
+
+# AWS sensors need no second provider configuration: since version 6 of the
+# AWS provider every resource takes its own region, so each sensor is created
+# in the region its entry names, with the credentials and default tags of the
+# one `aws` provider in providers.tf. Terraform records the region with each
+# resource, so removing a region's last sensor destroys it where it is.
+#
+# The network is not the mgmt node's: see modules/sensor-aws-network. The
+# module is not called sensor_*, which is the name scripts/sensor-targets.sh
+# looks for when it finishes a failed replacement; the network is never what
+# is left over.
+module "aws_sensor_network" {
+  source   = "../../modules/sensor-aws-network"
+  for_each = local.aws_sensor_regions
+
+  region         = each.key
+  vpc_cidr       = var.aws_sensor_vpc_cidr
+  instance_types = each.value
+}
+
+module "sensor_aws" {
+  source   = "../../modules/sensor-aws"
+  for_each = local.aws_sensors
+
+  sensor_id      = each.key
+  region         = each.value.region
+  instance_type  = each.value.size
+  reserved_ip    = each.value.reserved_ip
+  vpc_id         = module.aws_sensor_network[each.value.region].vpc_id
+  subnet_id      = module.aws_sensor_network[each.value.region].subnet_id
+  user_data      = module.cloudinit[each.key].user_data
+  rebuild_token  = local.rebuild_token
+  admin_cidrs    = var.admin_cidrs
+  admin_ssh_port = var.admin_ssh_port
+}
+
+# --- Tripwires --------------------------------------------------------------
+#
+# Watches CloudTrail, from outside the sensors, for the sensor role doing
+# anything a sensor never does. See modules/sensor-tripwire.
+
+module "tripwire" {
+  source = "../../modules/sensor-tripwire"
+
+  role_arn         = module.identity.role_arn
+  alerts_topic_arn = local.core.alerts_topic_arn
+
+  watch_origin = length(var.sensors) > 0
+  sensor_addresses = concat(
+    [for id, m in module.sensor_digitalocean : m.own_ipv4_address],
+    [for id, m in module.sensor_linode : m.own_ipv4_address],
+    [for id, m in module.sensor_aws : m.own_ipv4_address],
+  )
 }
