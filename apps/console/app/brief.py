@@ -1,7 +1,8 @@
 """The Overview's signals: which findings of the last 24 hours deserve a look first. Pure, no I/O.
 
 A finding is something the other views already compute (a bait use, a high-scoring source, a sensor
-that needs attention) or one of two things only looked for here (a cluster of sources sharing an SSH
+that needs attention, an alarm that is firing, a sensor whose fingerprint changed) or one of two
+things only looked for here (a cluster of sources sharing an SSH
 client fingerprint, a surge in one log). Each carries the facts behind it and pivots into the views
 that show the evidence. What a finding *means* is not decided here: see analyst.py.
 
@@ -11,6 +12,7 @@ It is kept as plain text in `facts` and rendered as text by the UI.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from statistics import median
 from typing import Any, Iterable, Mapping
 
@@ -34,6 +36,10 @@ def _search_pivot(label: str, index: str, query: str) -> dict[str, Any]:
 
 def _hunt_pivot(hunt_id: str, label: str) -> dict[str, Any]:
     return {"label": label, "view": "hunts", "arg": hunt_id, "params": {}}
+
+
+def _when(epoch: Any) -> str:
+    return datetime.fromtimestamp(epoch, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ") if isinstance(epoch, int) else "unknown"
 
 
 def _plural(n: int, word: str) -> str:
@@ -134,6 +140,44 @@ def _sensors(fleet: Mapping[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def _health(health: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Alarms that are firing and sensors that no longer look the way they did when they were built.
+    A credential tripwire outranks everything: it is the one signal a taken-over sensor cannot forge or hide."""
+    out = []
+    for a in (health.get("alarms") or {}).get("items") or []:
+        if a.get("state") != "ALARM":
+            continue
+        name, trip = str(a.get("name") or ""), bool(a.get("tripwire"))
+        out.append({
+            "id": f"alarm:{name}", "kind": "credential_tripwire" if trip else "pipeline_alarm",
+            "severity": "high" if trip else "medium", "rank": 99 if trip else 85,
+            "title": f"A sensor's AWS identity was used in a way no sensor uses it ({name})" if trip else f"The alarm {name} is firing",
+            "subject": {"type": "alarm", "value": name},
+            "facts": [_fact("alarm", name), _fact("what it means", a.get("description") or "no description"),
+                      _fact("in alarm since", _when(a.get("since")))],
+            "pivots": [],
+        })  # fmt: skip
+    for sensor, s in sorted((health.get("sensors") or {}).items()):
+        if s.get("status") not in ("changed", "invalid"):
+            continue
+        changed = s.get("status") == "changed"
+        items = s.get("items") or {}
+        facts = [_fact("what differs from its baseline", ", ".join(s.get("changed") or [])) if changed else _fact("problem", s.get("problem") or "unknown"),
+                 _fact("baseline taken", s.get("baseline_at") or "unknown"), _fact("booted", s.get("boot_at") or "unknown"),
+                 _fact("last report", s.get("at") or "unknown")]  # fmt: skip
+        if "listening" in items:
+            facts.append(_fact("listening TCP ports", ", ".join(str(p) for p in items["listening"]) or "none"))
+        if "sshd_running" in items:
+            facts.append(_fact("SSH server running", "yes" if items["sshd_running"] else "no"))
+        out.append({
+            "id": f"integrity:{sensor}", "kind": "sensor_changed", "severity": "high", "rank": 96,
+            "title": f"{sensor} no longer looks the way it did when it was built" if changed else f"{sensor} sent a fingerprint report that cannot be read",
+            "subject": {"type": "sensor", "value": sensor}, "facts": facts,
+            "pivots": [_search_pivot("its latest events", "deckhead-suricata", f"sensor:{sensor}")],
+        })  # fmt: skip
+    return out
+
+
 def _clusters(clusters: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     out = []
     for c in clusters:
@@ -187,6 +231,7 @@ def build(
     overview: Mapping[str, Any] | None,
     clusters: Iterable[Mapping[str, Any]] | None,
     signal_titles: Mapping[str, str],
+    health: Mapping[str, Any] | None = None,
     limit: int = config.BRIEF_MAX_FINDINGS,
 ) -> tuple[list[dict[str, Any]], int]:
     """(the `limit` highest-ranked findings, how many there were). An input that could not be read is None
@@ -195,6 +240,6 @@ def build(
     scored = {str(s.get("src_ip")): s for s in ranked}
     found = _bait_uses((tripwires or {}).get("rows") or [], scored)
     found += _agent_sources(ranked, {f["subject"]["value"] for f in found}, signal_titles)
-    found += _sensors(fleet or {}) + _clusters(clusters or []) + _surges(overview or {})
+    found += _sensors(fleet or {}) + _health(health or {}) + _clusters(clusters or []) + _surges(overview or {})
     found.sort(key=lambda f: (-f["rank"], f["id"]))
     return found[:limit], len(found)

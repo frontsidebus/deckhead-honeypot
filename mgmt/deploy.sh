@@ -407,6 +407,7 @@ mkdir_p "$DATA/prometheus" 0750 "$PROMETHEUS_UID:$PROMETHEUS_UID"
 mkdir_p "$DATA/quickwit-applied" 0755 root:root
 mkdir_p "$DATA/letsencrypt" 0755 root:root
 mkdir_p "$DATA/geo" 0755 root:root
+mkdir_p "$DATA/health" 0755 root:root
 
 if live && ! getent passwd oauth2-proxy >/dev/null; then
   useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin oauth2-proxy
@@ -468,6 +469,18 @@ else
   svc systemctl enable deckhead-imds-guard
   if ((IMDS_CHANGED)) || ! service_active deckhead-imds-guard; then svc systemctl restart deckhead-imds-guard; fi
 fi
+
+# Health data for the console: alarm states and sensor fingerprints, read on the host
+# because the console container has no AWS credentials (mgmt/scripts/health.py).
+HEALTH_CHANGED=0
+for u in deckhead-health.service deckhead-health.timer; do
+  if put "$HERE/systemd/$u" "/etc/systemd/system/$u" 0644; then HEALTH_CHANGED=1; fi
+done
+if ((HEALTH_CHANGED)); then svc systemctl daemon-reload; fi
+svc systemctl enable --now deckhead-health.timer
+# Once now, so the console has data before the timer first fires. A failure is the
+# collector's to report (journalctl -u deckhead-health); it never stops a deploy.
+if starting; then systemctl start deckhead-health.service || warn "deckhead-health did not run cleanly (journalctl -u deckhead-health)"; fi
 
 # The node is administered through SSM only and the security group has no port 22 rule.
 # Ubuntu still ships sshd (socket-activated on 24.04); stop it so nothing listens.
@@ -668,7 +681,7 @@ probe() {   # LABEL URL EXPECTED_CODE
   if [[ $code == "$3" ]]; then info "ok    $1 ($code)"; else problem "$1: expected HTTP $3, got $code ($2)"; fi
 }
 if starting; then
-  for u in nginx oauth2-proxy@console oauth2-proxy@grafana deckhead-imds-guard; do
+  for u in nginx oauth2-proxy@console oauth2-proxy@grafana deckhead-imds-guard deckhead-health.timer; do
     if systemctl is-active --quiet "$u"; then info "ok    $u active"; else problem "$u is not active (journalctl -u $u)"; fi
   done
   # Grafana and the console need a moment after `up`, and either may have just been recreated.

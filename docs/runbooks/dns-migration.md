@@ -1,5 +1,16 @@
 # Move the zone to Cloudflare
 
+**In plain terms.** This is optional. Deckhead needs two DNS records, and you
+can create them by hand at any DNS provider
+([../getting-started.md](../getting-started.md), stage 4). This runbook is for
+operators who want the whole DNS zone (the list of names under your domain)
+managed as code on Cloudflare, so that Deckhead's records are created and
+updated automatically. The risk is the usual one for a nameserver change: a
+record that was missed stops resolving, which can affect mail and every other
+service under the domain. The steps below compare old and new answers before
+anything is switched, and the change can be reversed at the registrar. Terms
+are in the [glossary](../glossary.md).
+
 Moves the DNS zone from the registrar's nameservers to Cloudflare (free plan)
 and into Terraform. About an hour of work plus waiting for the nameserver
 change to take effect. Nothing here touches Deckhead's hosts.
@@ -19,10 +30,10 @@ CI and the CI roles cannot read its state.
 ## 1. Capture today's records
 
 ```
-scripts/dns-snapshot.sh <zone> chat api id telemetry digest > /tmp/records.tfvars
+scripts/dns-snapshot.sh <zone> www mail id api > /tmp/records.tfvars
 ```
 
-Name every label in use. Then go through the registrar's record list line by
+Name every label in use (the four above are only examples). Then go through the registrar's record list line by
 line and add anything the snapshot missed: mail records, verification TXT
 records, CAA. Leave out the registrar's own parking or URL-forwarding
 entries, and leave out Deckhead's console and grafana names, which the core
@@ -78,8 +89,8 @@ scripts/tf.sh zone apply -refresh-only     # status becomes "active"
 dig +short NS <zone>
 ```
 
-Then check each service by name: sign in through the identity provider, load
-the chat and telemetry sites. Certificates renew over http-01 as before and
+Then check each service under the zone by name: sign in through the identity
+provider, load each site, send and receive a test email. Certificates renew over http-01 as before and
 need no change.
 
 ## 6. Let Deckhead manage its own records
@@ -90,7 +101,7 @@ third with **DNS: Read** for plans. Then:
 - locally, set `cloudflare_zone_id` (from `scripts/tf.sh zone output zone_id`)
   in core's `terraform.tfvars` and run `make apply-core` with
   `CLOUDFLARE_API_TOKEN` exported;
-- in GitHub, set the secrets listed in `first-deploy.md`, step 7.
+- in GitHub, set the secrets listed in [first-deploy.md](first-deploy.md), step 7.
 
 If you had already created the console and grafana records by hand, delete
 them first, or import them:

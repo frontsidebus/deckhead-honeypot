@@ -2,7 +2,8 @@ output "sensors" {
   description = "Sensor id to provider, public IPv4 address and size."
   value = merge(
     { for id, m in module.sensor_digitalocean : id => { provider = "digitalocean", ip = m.ipv4_address, size = m.size } },
-    { for id, m in module.sensor_linode : id => { provider = "linode", ip = m.ipv4_address, size = var.sensors[id].size } },
+    { for id, m in module.sensor_linode : id => { provider = "linode", ip = m.ipv4_address, size = m.size } },
+    { for id, m in module.sensor_aws : id => { provider = "aws", ip = m.ipv4_address, size = m.size } },
   )
 }
 
@@ -37,4 +38,9 @@ output "trust_anchor_arn" {
 output "profile_arn" {
   description = "ARN of the Roles Anywhere profile."
   value       = module.identity.profile_arn
+}
+
+output "tripwire_alarms" {
+  description = "Alarms on misuse of the sensor role, by kind."
+  value       = module.tripwire.alarm_names
 }

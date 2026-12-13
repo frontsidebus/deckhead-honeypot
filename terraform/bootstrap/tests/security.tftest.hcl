@@ -169,7 +169,7 @@ run "plan_role_is_read_only" {
   }
 
   assert {
-    condition     = length(aws_iam_role_policy_attachment.apply) == 4 && aws_iam_role_policy_attachment.plan_read.role == "deckhead-gha-plan"
+    condition     = length(aws_iam_role_policy_attachment.apply) == 5 && aws_iam_role_policy_attachment.plan_read.role == "deckhead-gha-plan"
     error_message = "Unexpected policy attachments."
   }
 }
@@ -246,13 +246,118 @@ run "apply_role_is_contained" {
   }
 
   assert {
-    condition = alltrue([
-      for s in jsondecode(aws_iam_policy.apply["ec2"].policy).Statement :
-      can(s.Condition.StringEquals["ec2:CreateAction"]) || can(s.Condition.StringEquals["aws:ResourceTag/Project"])
-      if contains(flatten([s.Action]), "ec2:CreateTags")
-    ])
+    condition = alltrue(flatten([
+      for k in ["ec2", "sensors"] : [
+        for s in jsondecode(aws_iam_policy.apply[k].policy).Statement :
+        can(s.Condition.StringEquals["ec2:CreateAction"]) || can(s.Condition.StringEquals["aws:ResourceTag/Project"])
+        if contains(flatten([s.Action]), "ec2:CreateTags")
+      ]
+    ]))
     error_message = "ec2:CreateTags must be limited to tag-on-create or already-tagged resources."
   }
+}
+
+# AWS sensors: plain EC2 in a VPC of their own, and nothing in IAM.
+run "sensor_permissions_are_ec2_only_and_stay_in_the_home_region_by_default" {
+  command = apply
+
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_policy.apply["sensors"].policy).Statement : [
+        for a in flatten([s.Action]) : startswith(a, "ec2:")
+      ]
+    ])) && alltrue([for s in jsondecode(aws_iam_policy.apply["sensors"].policy).Statement : s.Effect == "Allow"])
+    error_message = "The sensors policy grants EC2 actions only: a sensor has no instance profile, so nothing in IAM is needed for one."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_policy.apply["sensors"].policy).Statement :
+      s.Condition.StringEquals["aws:RequestedRegion"] == ["us-east-1"] && (can(s.Condition.StringEquals["aws:RequestTag/Project"]) || can(s.Condition.StringEquals["aws:ResourceTag/Project"]))
+      if contains(flatten([s.Resource]), "*")
+    ])
+    error_message = "A sensors statement on Resource * must be limited to deckhead-tagged resources in the sensor regions."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_policy.apply["sensors"].policy).Statement :
+      can(s.Condition.StringEquals["aws:RequestTag/Project"]) || can(s.Condition.StringEquals["aws:ResourceTag/Project"])
+      if s.Sid != "LaunchUntaggedSensorParts"
+      ]) && alltrue([
+      for s in jsondecode(aws_iam_policy.apply["sensors"].policy).Statement : flatten([s.Action]) == ["ec2:RunInstances"]
+      if s.Sid == "LaunchUntaggedSensorParts"
+    ])
+    error_message = "Every sensors statement is limited to deckhead-tagged resources, whatever its Resource says. The one exception launches instances and does nothing else: an Elastic IP is associated under the tag-scoped ec2 policy, never by interface ARN."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for s in jsondecode(aws_iam_policy.apply["sensors"].policy).Statement : [
+        for r in flatten([s.Resource]) : r == "*" || startswith(r, "arn:aws:ec2:us-east-1:")
+      ]
+    ]))
+    error_message = "With no sensor_regions, every sensors resource ARN is in the home region."
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_policy.apply["sensors"].policy).Statement :
+      alltrue([for r in flatten([s.Resource]) : can(regex(":(image|network-interface|volume)/\\*$", r))])
+      if contains(flatten([s.Action]), "ec2:RunInstances")
+    ])
+    error_message = "Launching without a tag condition is limited to the image, the interface and the volume; the instance itself is covered by the tag-scoped ec2 policy."
+  }
+
+  assert {
+    condition = alltrue(flatten([
+      for k, p in aws_iam_policy.apply : [
+        for s in jsondecode(p.policy).Statement : [
+          for a in flatten([s.Action]) : !contains(["ec2:AssociateIamInstanceProfile", "ec2:ReplaceIamInstanceProfileAssociation", "ec2:CreateVpcPeeringConnection", "ec2:AcceptVpcPeeringConnection", "ec2:CreateKeyPair", "ec2:ImportKeyPair"], a)
+        ] if s.Effect == "Allow"
+      ]
+    ]))
+    error_message = "The apply role cannot attach a profile to a running instance, peer a VPC or make a key pair."
+  }
+}
+
+run "sensors_may_be_allowed_in_more_regions" {
+  command = apply
+
+  variables {
+    sensor_regions = ["eu-central-1", "us-east-1", "ap-southeast-2"]
+  }
+
+  assert {
+    condition = alltrue([
+      for s in jsondecode(aws_iam_policy.apply["sensors"].policy).Statement :
+      s.Condition.StringEquals["aws:RequestedRegion"] == ["ap-southeast-2", "eu-central-1", "us-east-1"]
+      if contains(flatten([s.Resource]), "*")
+    ])
+    error_message = "The tag-scoped sensors statements cover the home region and each sensor region once."
+  }
+
+  assert {
+    condition = one([
+      for s in jsondecode(aws_iam_policy.apply["sensors"].policy).Statement : s.Resource if s.Sid == "TagSensorPartsOnCreate"
+    ]) == ["arn:aws:ec2:ap-southeast-2:*:*/*", "arn:aws:ec2:eu-central-1:*:*/*", "arn:aws:ec2:us-east-1:*:*/*"]
+    error_message = "Tag-on-create is allowed in exactly the sensor regions."
+  }
+
+  assert {
+    condition     = alltrue([for k, p in aws_iam_policy.apply : !strcontains(p.policy, "eu-central-1") if k != "sensors"]) && !strcontains(aws_iam_policy.read.policy, "eu-central-1") && length(aws_iam_policy.apply["sensors"].policy) < 6144
+    error_message = "More sensor regions change the sensors policy only, and it still fits."
+  }
+}
+
+run "a_wildcard_region_is_refused" {
+  command = plan
+
+  variables {
+    sensor_regions = ["eu-*"]
+  }
+
+  expect_failures = [var.sensor_regions]
 }
 
 run "existing_oidc_provider_is_reused" {

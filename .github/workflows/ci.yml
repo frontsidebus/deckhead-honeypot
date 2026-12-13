@@ -1,5 +1,11 @@
 name: ci
 
+# Everything here runs on pull requests from forks, so nothing here may need a
+# secret or a cloud role: the trigger is pull_request (never
+# pull_request_target), the token is read-only and checkouts do not keep it.
+# The one secret used, DECKHEAD_FORBIDDEN_REGEX, is optional and is empty on a
+# fork's run.
+
 on:
   push:
     branches: [main]
@@ -19,6 +25,7 @@ jobs:
   terraform:
     name: terraform (${{ matrix.dir }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -50,6 +57,7 @@ jobs:
 
   terraform-lint:
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -74,6 +82,7 @@ jobs:
   python:
     name: python (${{ matrix.name }})
     runs-on: ubuntu-24.04
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
@@ -111,6 +120,7 @@ jobs:
   e2e:
     # Real decoy image -> console scoring. Catches the two drifting apart.
     runs-on: ubuntu-24.04
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -138,6 +148,7 @@ jobs:
 
   shell:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -148,8 +159,22 @@ jobs:
           sudo apt-get install -y --no-install-recommends shellcheck
           git ls-files -z '*.sh' | xargs -0 -r shellcheck -S warning
 
+  workflows:
+    # actionlint over .github/workflows: expression and shell mistakes that
+    # would otherwise show up only when a workflow next runs. The image is
+    # pinned by digest; the Makefile uses the same one.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: actionlint
+        run: make actionlint
+
   sanitized:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -166,9 +191,22 @@ jobs:
             echo "::warning::DECKHEAD_FORBIDDEN_REGEX is not set; running the generic checks only"
             bash scripts/check-sanitized.sh --all --regex-only
           fi
+      # With the patterns available, also prove that this commit could be
+      # published: the same checks scripts/export-public.sh makes, on a copy
+      # made by git archive. Nothing is written or pushed.
+      - name: export check
+        env:
+          DECKHEAD_FORBIDDEN_REGEX: ${{ secrets.DECKHEAD_FORBIDDEN_REGEX }}
+        run: |
+          if [[ -n "$DECKHEAD_FORBIDDEN_REGEX" ]]; then
+            scripts/export-public.sh --check
+          else
+            echo "DECKHEAD_FORBIDDEN_REGEX is not set; skipped"
+          fi
 
   gitleaks:
     runs-on: ubuntu-24.04
+    timeout-minutes: 10
     # On pull requests the action lists the PR's commits through the API.
     permissions:
       contents: read

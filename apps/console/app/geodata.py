@@ -265,13 +265,17 @@ COUNTRIES: dict[str, tuple[str, float, float]] = {
     "ZW": ("Zimbabwe", -18.91, 29.93),
 }
 
-PROVIDERS: dict[str, str] = {"do": "digitalocean", "li": "linode"}  # sensor id prefix -> provider (terraform's names)
+PROVIDERS: dict[str, str] = {"do": "digitalocean", "li": "linode", "aws": "aws"}  # sensor id prefix -> provider (terraform's names)
 
 # (sensor id prefix, provider region slug) -> (city, latitude, longitude). A sensor id is
 # <provider>-<region>-<nn> (ARCHITECTURE.md 3). Slugs: DigitalOcean's regional availability page and
 # Linode's public GET /v4/regions, both read 2026-11-23. Positions are the city's, from Natural
 # Earth 10m populated places v5.1.2 (public domain); Fremont is its neighbour San Jose's. A region
 # that is not listed gives a sensor with no position, never a guess.
+# AWS: the region codes that need no opt-in plus the common opt-in ones, each at the city AWS names
+# the region after or the nearest large city to where it says the region is (us-east-1 "N. Virginia"
+# is drawn at Washington, as Linode's us-iad is; us-west-2 "Oregon" at Portland). Good for a dot on
+# a world map and no more.
 _NYC, _SFO, _AMS, _SGP, _LON, _FRA = (40.75, -73.98), (37.77, -122.42), (52.35, 4.91), (1.29, 103.85), (51.5, -0.12), (50.1, 8.68)
 _TOR, _BLR, _SYD, _ATL, _TYO, _BOM = (43.7, -79.42), (12.97, 77.56), (-33.92, 151.18), (33.83, -84.4), (35.69, 139.75), (19.02, 72.86)
 _IAD, _PAR = (38.9, -77.01), (48.87, 2.33)
@@ -294,6 +298,20 @@ REGIONS: dict[tuple[str, str], tuple[str, float, float]] = {
     ("li", "in-bom-2"): ("Mumbai", *_BOM), ("li", "jp-osa"): ("Osaka", 34.75, 135.46), ("li", "jp-tyo-3"): ("Tokyo", *_TYO),
     ("li", "sg-sin-2"): ("Singapore", *_SGP), ("li", "id-cgk"): ("Jakarta", -6.17, 106.83), ("li", "br-gru"): ("São Paulo", -23.56, -46.63),
     ("li", "au-mel"): ("Melbourne", -37.82, 144.97),
+    ("aws", "us-east-1"): ("Washington", *_IAD), ("aws", "us-east-2"): ("Columbus", 39.96, -83.0),
+    ("aws", "us-west-1"): ("San Francisco", *_SFO), ("aws", "us-west-2"): ("Portland", 45.52, -122.68),
+    ("aws", "ca-central-1"): ("Montreal", 45.5, -73.58), ("aws", "ca-west-1"): ("Calgary", 51.05, -114.07),
+    ("aws", "sa-east-1"): ("São Paulo", -23.56, -46.63), ("aws", "eu-west-1"): ("Dublin", 53.33, -6.25),
+    ("aws", "eu-west-2"): ("London", *_LON), ("aws", "eu-west-3"): ("Paris", *_PAR), ("aws", "eu-central-1"): ("Frankfurt", *_FRA),
+    ("aws", "eu-central-2"): ("Zurich", 47.38, 8.55), ("aws", "eu-north-1"): ("Stockholm", 59.35, 18.1),
+    ("aws", "eu-south-1"): ("Milan", 45.47, 9.2), ("aws", "eu-south-2"): ("Zaragoza", 41.65, -0.89),
+    ("aws", "ap-south-1"): ("Mumbai", *_BOM), ("aws", "ap-south-2"): ("Hyderabad", 17.4, 78.48),
+    ("aws", "ap-northeast-1"): ("Tokyo", *_TYO), ("aws", "ap-northeast-2"): ("Seoul", 37.57, 126.98),
+    ("aws", "ap-northeast-3"): ("Osaka", 34.75, 135.46), ("aws", "ap-southeast-1"): ("Singapore", *_SGP),
+    ("aws", "ap-southeast-2"): ("Sydney", *_SYD), ("aws", "ap-southeast-3"): ("Jakarta", -6.17, 106.83),
+    ("aws", "ap-southeast-4"): ("Melbourne", -37.82, 144.97), ("aws", "ap-east-1"): ("Hong Kong", 22.3, 114.18),
+    ("aws", "me-south-1"): ("Manama", 26.23, 50.58), ("aws", "me-central-1"): ("Dubai", 25.23, 55.28),
+    ("aws", "il-central-1"): ("Tel Aviv", 32.08, 34.77), ("aws", "af-south-1"): ("Cape Town", -33.92, 18.43),
 }  # fmt: skip
 
 # Networks that rent out servers or run their own fleets, for the `hosting` flag only: it says "this

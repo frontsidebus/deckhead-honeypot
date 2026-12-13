@@ -100,11 +100,30 @@ tf() { terraform -chdir="$BOOT" "$@"; }
 
 migrated() { [[ -f $BOOT/backend.tf ]]; }
 
+# backend.tf says the state is in a bucket and backend.hcl says which one, so
+# one without the other cannot be used. It happens in two ways that need
+# opposite answers, and nothing in the checkout tells them apart: a second
+# checkout of a repository that was bootstrapped (backend.hcl is git-ignored
+# and has to be written again), and a clone that carries the backend.tf of
+# somebody else's deployment into an account that has no bucket yet. Guessing
+# wrong would plan a second copy of everything, so this stops and says both.
+require_backend_hcl() {
+  migrated || return 0
+  [[ -f $BOOT/backend.hcl ]] && return 0
+  warn "terraform/bootstrap/backend.tf exists but backend.hcl does not, so the state bucket is not known"
+  warn "- account already bootstrapped (this is a second checkout): copy"
+  warn "  terraform/bootstrap/backend.hcl.example to backend.hcl and fill it in"
+  warn "- first bootstrap of this account: the backend.tf came with the clone and belongs to"
+  warn "  another deployment. Delete terraform/bootstrap/backend.tf and run this again;"
+  warn "  the migrate step writes it back"
+  die "nothing was changed"
+}
+
 tf_init() {
   local log
+  require_backend_hcl
   log=$(mktemp)
   if migrated; then
-    [[ -f $BOOT/backend.hcl ]] || die "backend.tf exists but backend.hcl does not; restore it from terraform/bootstrap/backend.hcl.example"
     tf init -input=false -backend-config=backend.hcl >"$log" 2>&1 || { cat "$log" >&2; rm -f "$log"; die "terraform init failed"; }
   else
     tf init -input=false >"$log" 2>&1 || { cat "$log" >&2; rm -f "$log"; die "terraform init failed"; }
@@ -187,6 +206,8 @@ EOF
 PLAN_RC=0
 
 cmd_plan() {
+  # Before terraform.tfvars is written, so that a refusal leaves no file behind.
+  require_backend_hcl
   cmd_check
   write_tfvars
   step "Planning the bootstrap stack"
@@ -236,6 +257,7 @@ EOF
 
 cmd_migrate() {
   step "Moving the bootstrap state into the bucket"
+  require_backend_hcl
   if migrated; then
     ok "already done (backend.tf exists)"
     return 0
@@ -286,12 +308,17 @@ cmd_github() {
   load_outputs
   warn "setting AWS_PLAN_ROLE_ARN turns on the deploy workflow, which fails until"
   warn "the other values in docs/runbooks/first-deploy.md step 7 are set (make ci-preflight lists them)"
-  confirm "Set 3 variables and 1 secret on $REPO?"
+  # The workflows default to us-east-1; the variable is set either way so
+  # that it always says where this bootstrap was applied.
+  local region
+  region=$(jq -er '.backend_config.value.region' <<<"$OUTPUTS") || die "the bootstrap stack's outputs do not name its region"
+  confirm "Set 4 variables and 1 secret on $REPO?"
   gh variable set AWS_PLAN_ROLE_ARN -R "$REPO" --body "$(out plan_role_arn)" >/dev/null
   gh variable set AWS_APPLY_ROLE_ARN -R "$REPO" --body "$(out apply_role_arn)" >/dev/null
   gh variable set TF_STATE_BUCKET -R "$REPO" --body "$(out state_bucket_name)" >/dev/null
+  gh variable set DECKHEAD_AWS_REGION -R "$REPO" --body "$region" >/dev/null
   out state_kms_key_arn | gh secret set TF_STATE_KMS_KEY_ARN -R "$REPO" >/dev/null
-  ok "AWS_PLAN_ROLE_ARN, AWS_APPLY_ROLE_ARN, TF_STATE_BUCKET, TF_STATE_KMS_KEY_ARN"
+  ok "AWS_PLAN_ROLE_ARN, AWS_APPLY_ROLE_ARN, TF_STATE_BUCKET, DECKHEAD_AWS_REGION ($region), TF_STATE_KMS_KEY_ARN"
   info "the site values are not set by this command; list what is missing with: make ci-preflight"
 }
 
@@ -299,7 +326,9 @@ cmd_status() {
   step "Bootstrap status"
   local s
   if [[ -f $BOOT/terraform.tfvars ]]; then ok "terraform.tfvars written"; else info "terraform.tfvars not written yet"; fi
-  if migrated; then
+  if migrated && [[ ! -f $BOOT/backend.hcl ]]; then
+    warn "backend.tf exists but backend.hcl does not: 'plan' explains the two ways out"
+  elif migrated; then
     ok "state is in the bucket"
   elif [[ -s $BOOT/terraform.tfstate ]]; then
     warn "applied, but state is still a local file: run 'migrate'"

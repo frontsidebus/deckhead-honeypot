@@ -49,6 +49,55 @@ function fleetPanel(fleet) {
     el("p", { class: "note", text: "Outbound is what the sensor itself sent (Suricata events with its own address as the source) and the destination ports it went to most: normally DNS (53), log shipping (443) and time (123). It is not counted under sources; anything else here deserves a look in Search." }));
 }
 
+/* Health the console cannot see in events: CloudWatch alarms and what each sensor reports about itself.
+   Both come from one file the mgmt host writes; every string in it is rendered as text. */
+const HEALTH = { OK: ["ok", "chip-st chip-ok"], ALARM: ["ALARM", "chip-st chip-bad"], INSUFFICIENT_DATA: ["no data yet", "chip-st chip-none"],
+  missing: ["not deployed", "chip-st chip-none"] };
+const INTEGRITY = { ok: ["unchanged", "chip-st chip-ok"], changed: ["changed", "chip-st chip-bad"], stale: ["stale", "chip-st chip-warn"],
+  missing: ["no report", "chip-st chip-none"], invalid: ["unreadable", "chip-st chip-bad"] };
+const healthChip = (map, s) => chip((map[s] || ["unknown", "chip-st chip-warn"])[0], (map[s] || ["", "chip-st chip-warn"])[1]);
+const ago = (now, t) => (t == null ? "—" : age(Math.max(0, now - t)) + " ago");
+
+function healthPanel(h) {
+  if (!h.available) {
+    return panel("Sensor integrity and alarms", { span: "span-12", accent: "acc-yellow", tag: el("span", { class: "tag", text: "no data" }) },
+      el("p", { class: "note err", text: h.problem || "no health data" }));
+  }
+  const now = h.generated_at + h.age_s;
+  const alarms = h.alarms.items;
+  const firing = alarms.filter((a) => a.state === "ALARM");
+  // tripwires are always listed; of the rest, only those that are not plainly ok
+  const shown = alarms.filter((a) => a.tripwire || a.state !== "OK");
+  const quiet = alarms.length - shown.length;
+  const alarmRows = shown.map((a) => [a.name, healthChip(HEALTH, a.state), a.tripwire ? "credential tripwire" : "pipeline",
+    a.state === "missing" ? "—" : ago(now, a.since), el("span", { class: "dim", text: a.description || "" })]);
+  const sensors = Object.entries(h.sensors);
+  const odd = sensors.filter(([, s]) => s.status !== "ok").length;
+  const sensorRows = sensors.map(([id, s]) => [
+    id, healthChip(INTEGRITY, s.status),
+    s.status === "changed" ? s.changed.join(", ")
+      : s.problem || (s.noted.length ? el("span", { class: "dim", text: `${s.noted.join(", ")}: its own update, applied at the last boot` }) : "—"),
+    ago(now, s.received_at), s.baseline_at || "—", s.boot_at || "—",
+    s.items.listening ? s.items.listening.join(", ") || "none" : "—",
+    s.items.sshd_running == null ? "—" : s.items.sshd_running ? "RUNNING" : "off",
+  ]);
+  const bad = firing.length || sensors.some(([, s]) => s.status === "changed" || s.status === "invalid") || h.disagree.length;
+  const warn = h.stale || !h.alarms.ok || odd;
+  return panel("Sensor integrity and alarms", { span: "span-12", accent: bad ? "acc-magenta" : warn ? "acc-yellow" : "acc-green",
+    tag: el("span", { class: "tag", text: `${firing.length} alarm${firing.length === 1 ? "" : "s"} firing · ${odd} sensor${odd === 1 ? "" : "s"} to look at` }) },
+    h.stale ? el("p", { class: "note err", text: `This was collected ${age(h.age_s)} ago and should be at most ${age(h.stale_after_s)} old: the collector on the mgmt node has stopped (journalctl -u deckhead-health).` }) : null,
+    h.alarms.ok ? null : el("p", { class: "note err", text: h.alarms.problem || "the alarm states could not be read" }),
+    el("h3", { text: "Alarms" }),
+    table(["alarm", "state", "kind", "since", { label: "means", wrap: true }], alarmRows, { empty: h.alarms.ok ? "no alarms" : "alarm states unavailable" }),
+    quiet ? el("p", { class: "note", text: `${quiet} pipeline alarm${quiet === 1 ? " is" : "s are"} ok and not listed.` }) : null,
+    el("h3", { text: "What each sensor reports about itself" }),
+    table(["sensor", "fingerprint", { label: "differs from its baseline in", wrap: true }, "last report", "baseline taken", "booted", "listening TCP ports", "SSH server"],
+      sensorRows, { empty: "no sensors configured" }),
+    h.disagree.length ? el("p", { class: "note err", text: `The sensors do not agree with each other on: ${h.disagree.join(", ")}. They are built from one bundle and should.` }) : null,
+    el("p", { class: "note", text: "The credential tripwires watch CloudTrail from outside the sensors: any AWS management call made with the sensor role, and any sign-in with a sensor certificate from an address that is not a sensor. A sensor cannot silence them; they stay in alarm for a day after the last event." }),
+    el("p", { class: "note", text: `Each sensor hashes its firewall rules, running images, bundle, configuration, systemd units, accounts and ways in every five minutes and compares them with the first report after it was built. Nobody logs in to a sensor, so any difference is unexpected; rebuilding the sensor resets it. A report older than ${age(h.report_stale_after_s)} is stale. This is the sensor's own word: it catches drift and careless changes, and root on a sensor could forge it.` }));
+}
+
 function topSources(src) {
   const rows = src.sources.slice(0, 8).map((s) => [
     link(buildHash("sources", s.src_ip, { r: "24h" }), s.src_ip), String(s.score), bandChip(s.band), int(s.events),
@@ -151,7 +200,9 @@ function patch(grid, items) {
 export async function render(root, _route, ctx) {
   const live = ctx.refresh && root.firstElementChild && root.firstElementChild._view === "overview" ? root.firstElementChild : null;
   if (!live) root.replaceChildren(el("div", { class: "empty", text: "loading overview…" }));
-  const [ov, fleet, src, brief] = await Promise.all([api.get("/api/v1/overview"), api.get("/api/v1/fleet"), api.get("/api/v1/sources", { limit: 25 }),
+  const [ov, fleet, src, health, brief] = await Promise.all([api.get("/api/v1/overview"), api.get("/api/v1/fleet"), api.get("/api/v1/sources", { limit: 25 }),
+    // an addition as well: without it the panel says so
+    api.get("/api/v1/health").catch((e) => ({ available: false, problem: e.message })),
     // the signals are an addition: if they cannot be had, the rest of the Overview still is
     api.get("/api/v1/brief").catch((e) => ({ findings: [], total: 0, errors: { signals: e.message }, analysis: null }))]);
   if (!ctx.alive()) return;
@@ -176,6 +227,8 @@ export async function render(root, _route, ctx) {
     [JSON.stringify(top), () => topSources(src)],
     [JSON.stringify([served, ov.tripwire_hits, strong]), () => trip()],
     [JSON.stringify(fleet), () => fleetPanel(fleet)],
+    // ages are relative to when it was collected, so only new data rebuilds it
+    [JSON.stringify({ ...health, age_s: null }), () => healthPanel(health)],
   ]);
   const stamp = "updated " + time(Date.now() / 1000) + " UTC · refreshes every minute while visible";
   if (live) setText(root.lastElementChild, stamp);

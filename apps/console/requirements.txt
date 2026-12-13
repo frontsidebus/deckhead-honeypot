@@ -1,5 +1,5 @@
 # Fully pinned (direct + transitive) with wheel hashes, resolved 2026-11-22 for CPython 3.13 on musl
-# (x86_64 and aarch64). starlette/uvicorn/httpx match the walter telemetry app; PyYAML reads hunts.
+# (x86_64 and aarch64). PyYAML reads hunts.
 # Installed with --require-hashes --only-binary=:all: (see Dockerfile). To update: change a pin,
 # `pip download --no-deps --only-binary=:all: --python-version 3.13 --platform musllinux_1_2_x86_64`
 # (and aarch64), then replace the hashes with `sha256sum` of the wheels.

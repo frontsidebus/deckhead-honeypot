@@ -3,10 +3,13 @@
 *.tfstate
 *.tfstate.*
 *.tfplan
+*.tfplan.json
+*.plan
 tfplan
+plan.out
 crash.log
-terraform.tfvars
-*.auto.tfvars
+*.tfvars
+*.tfvars.json
 backend.hcl
 !*.example
 
@@ -14,14 +17,20 @@ backend.hcl
 site.env
 *.pem
 *.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
 .env
+.env.*
+.envrc
 !*.env.example
 
 # Python
 __pycache__/
 *.pyc
 .pytest_cache/
-.venv/
+.venv*/
 
 # Build
 dist/
@@ -35,3 +44,8 @@ dist/
 
 # Import blocks written by scripts/dns-adopt.sh (zone and record ids)
 terraform/stacks/zone/imports.tf
+
+# Scanner reports and editor or agent state local to one machine
+gitleaks-report.*
+.claude/settings.local.json
+.DS_Store

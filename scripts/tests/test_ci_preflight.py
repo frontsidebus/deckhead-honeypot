@@ -178,6 +178,20 @@ def test_linode_token_is_only_needed_with_a_linode_sensor() -> None:
     assert ci("plan", {**only, "DECKHEAD_SENSORS": LINODE, "LINODE_TOKEN_READ": SECRET}).returncode == 0
 
 
+def test_a_fleet_of_aws_sensors_alone_needs_no_provider_token() -> None:
+    # AWS sensors are created with the role the job already has.
+    aws = json.dumps({"aws-use1-01": {"provider": "aws", "region": "us-east-1"}})
+    plan = {k: v for k, v in PLAN.items() if k != "DIGITALOCEAN_TOKEN_READ"}
+    r = ci("plan", {**plan, "DECKHEAD_SENSORS": aws})
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "DIGITALOCEAN" not in r.stdout and "LINODE" not in r.stdout
+    apply = {k: v for k, v in APPLY.items() if k != "DIGITALOCEAN_TOKEN"}
+    assert ci("apply", {**apply, "DECKHEAD_SENSORS": aws}).returncode == 0
+    mixed = json.dumps({**json.loads(SENSORS), **json.loads(aws)})
+    r = ci("plan", {**plan, "DECKHEAD_SENSORS": mixed})
+    assert r.returncode == 1 and "DIGITALOCEAN_TOKEN_READ" in r.stderr
+
+
 def test_cloudflare_tokens_are_needed_once_the_zone_id_is_set() -> None:
     r = ci("plan", {**PLAN, "CLOUDFLARE_ZONE_ID": SECRET})
     assert r.returncode == 1 and "CLOUDFLARE_API_TOKEN_READ" in r.stderr
@@ -244,3 +258,99 @@ def test_github_takes_the_repository_from_the_command_line(tmp_path: Path) -> No
 def test_github_stops_when_gh_is_not_signed_in(tmp_path: Path) -> None:
     r = github(tmp_path, VARIABLES, SECRETS, [], STUB_NO_AUTH="1")
     assert r.returncode == 2 and "gh auth login" in r.stderr
+
+
+# ---------------------------------------------------------------------------
+# Every mix of providers: a fleet needs the tokens of the providers it uses and
+# no others, in the plan job, in the apply job and when GitHub is asked.
+
+DO = {"do-nyc3-01": {"provider": "digitalocean", "region": "nyc3"}}
+LI = {"li-us-east-01": {"provider": "linode", "region": "us-east"}}
+AWS = {"aws-us-east-1-01": {"provider": "aws", "region": "us-east-1"}}
+MIXES = {
+    "digitalocean": (DO, {"DIGITALOCEAN"}),
+    "linode": (LI, {"LINODE"}),
+    "aws": (AWS, set()),
+    "digitalocean+linode": ({**DO, **LI}, {"DIGITALOCEAN", "LINODE"}),
+    "digitalocean+aws": ({**DO, **AWS}, {"DIGITALOCEAN"}),
+    "linode+aws": ({**LI, **AWS}, {"LINODE"}),
+    "all three": ({**DO, **LI, **AWS}, {"DIGITALOCEAN", "LINODE"}),
+}
+BASE = {k: v for k, v in PLAN.items() if k not in ("AWS_PLAN_ROLE_ARN", "DIGITALOCEAN_TOKEN_READ", "DECKHEAD_SENSORS")}
+ROLE = {"plan": {"AWS_PLAN_ROLE_ARN": "x"}, "apply": {"AWS_APPLY_ROLE_ARN": "x"}}
+SUFFIX = {"plan": "_TOKEN_READ", "apply": "_TOKEN"}
+
+
+@pytest.mark.parametrize("mode", ["plan", "apply"])
+@pytest.mark.parametrize("mix", sorted(MIXES))
+def test_a_fleet_needs_the_tokens_of_its_own_providers_and_no_others(mode: str, mix: str) -> None:
+    sensors, tokens = MIXES[mix]
+    env = {**BASE, **ROLE[mode], "DECKHEAD_SENSORS": json.dumps(sensors)}
+    full = {**env, **{p + SUFFIX[mode]: SECRET for p in tokens}}
+    r = ci(mode, full)
+    assert r.returncode == 0, r.stdout + r.stderr
+    for provider in ("DIGITALOCEAN", "LINODE"):
+        assert (provider in r.stdout) == (provider in tokens), "a provider with no sensor is not mentioned at all"
+    assert "AWS_ACCESS_KEY" not in r.stdout and "AWS_SECRET" not in r.stdout, "AWS sensors never need a stored key"
+    # Each token the fleet does need is missed by name when it is the one left out.
+    for provider in tokens:
+        r = ci(mode, {k: v for k, v in full.items() if k != provider + SUFFIX[mode]})
+        assert r.returncode == 1 and f"missing or unusable: {provider}{SUFFIX[mode]}\n" in r.stderr
+    # The other job's token is no substitute: a plan must not be handed the read-write one.
+    other = SUFFIX["apply" if mode == "plan" else "plan"]
+    if tokens:
+        r = ci(mode, {**env, **{p + other: SECRET for p in tokens}})
+        assert r.returncode == 1
+
+
+@pytest.mark.parametrize("mix", sorted(MIXES))
+def test_github_asks_for_both_tokens_of_each_provider_in_use_and_no_others(tmp_path: Path, mix: str) -> None:
+    sensors, tokens = MIXES[mix]
+    variables = {**VARIABLES, "DECKHEAD_SENSORS": json.dumps(sensors)}
+    secrets = [s for s in SECRETS if s != "DIGITALOCEAN_TOKEN_READ"]
+    r = github(tmp_path, variables, secrets, [])
+    assert r.returncode == (1 if tokens else 0), r.stdout + r.stderr
+    wanted = {p + s for p in tokens for s in ("_TOKEN_READ", "_TOKEN")}
+    listed = r.stderr.split("unusable: ", 1)[1].splitlines()[0].split(", ") if tokens else []
+    assert set(listed) == wanted
+    r = github(tmp_path, variables, [*secrets, *[p + "_TOKEN_READ" for p in tokens]], [p + "_TOKEN" for p in tokens])
+    assert r.returncode == 0, r.stdout + r.stderr
+    for provider in {"DIGITALOCEAN", "LINODE"} - tokens:
+        assert provider not in r.stdout
+
+
+@pytest.mark.parametrize("mode,values", [("plan", PLAN), ("apply", APPLY)])
+def test_a_sensor_of_a_provider_the_fleet_stack_does_not_know_stops_the_job(mode: str, values: dict[str, str]) -> None:
+    for sensors in ({"hz-fsn1-01": {"provider": "hetzner", "region": "fsn1"}}, {**DO, "x-y-01": {"region": "nyc3"}}):
+        r = ci(mode, {**values, "DECKHEAD_SENSORS": json.dumps(sensors)})
+        assert r.returncode == 1
+        assert "DECKHEAD_SENSORS has a sensor whose provider is not digitalocean, linode or aws" in r.stdout
+        assert "hetzner" not in r.stdout + r.stderr and "fsn1" not in r.stdout + r.stderr
+
+
+def test_the_core_region_is_optional_and_checked_when_set() -> None:
+    r = ci("plan", PLAN)
+    assert r.returncode == 0 and "not set  variable            DECKHEAD_AWS_REGION (optional: us-east-1 is used)" in r.stdout
+    r = ci("plan", {**PLAN, "DECKHEAD_AWS_REGION": "eu-central-1"})
+    assert r.returncode == 0 and "ok       variable            DECKHEAD_AWS_REGION" in r.stdout
+    assert "eu-central-1" not in r.stdout, "names only"
+    for bad in ("us-east-1a", "eu-central-1;id", "Frankfurt"):
+        r = ci("apply", {**APPLY, "DECKHEAD_AWS_REGION": bad})
+        assert r.returncode == 1 and "DECKHEAD_AWS_REGION is not an AWS region name" in r.stdout
+        assert "DECKHEAD_AWS_REGION" in r.stderr and bad not in r.stdout + r.stderr
+
+
+def test_an_aws_sensor_outside_the_core_region_is_a_note_about_bootstrap_not_a_failure(tmp_path: Path) -> None:
+    note = "an AWS sensor is outside the core region: that region must be in sensor_regions of terraform/bootstrap"
+    plan = {k: v for k, v in PLAN.items() if k != "DIGITALOCEAN_TOKEN_READ"}
+    assert note not in ci("plan", {**plan, "DECKHEAD_SENSORS": json.dumps(AWS)}).stdout
+    far = json.dumps({"aws-eu-central-1-01": {"provider": "aws", "region": "eu-central-1"}})
+    r = ci("plan", {**plan, "DECKHEAD_SENSORS": far})
+    assert r.returncode == 0 and note in r.stdout and "eu-central-1" not in r.stdout
+    # The region the sensor is compared with is the one the workflows use.
+    assert note not in ci("plan", {**plan, "DECKHEAD_SENSORS": far, "DECKHEAD_AWS_REGION": "eu-central-1"}).stdout
+    assert note in ci("plan", {**plan, "DECKHEAD_SENSORS": json.dumps(AWS), "DECKHEAD_AWS_REGION": "eu-central-1"}).stdout
+    variables = {**VARIABLES, "DECKHEAD_SENSORS": far}
+    secrets = [s for s in SECRETS if s != "DIGITALOCEAN_TOKEN_READ"]
+    assert note in github(tmp_path, variables, secrets, []).stdout
+    assert note not in github(tmp_path, {**variables, "DECKHEAD_AWS_REGION": "eu-central-1"}, secrets, []).stdout

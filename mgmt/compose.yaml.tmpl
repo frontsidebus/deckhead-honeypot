@@ -73,11 +73,15 @@ services:
       # Missing files only disable the traffic map.
       GEO_COUNTRY_DB: /opt/deckhead/geo/dbip-country-lite.mmdb
       GEO_ASN_DB: /opt/deckhead/geo/dbip-asn-lite.mmdb
+      # Alarm states and sensor fingerprints, written by deckhead-health on the host. The
+      # console has no AWS credentials of its own. A missing file only empties the Health view.
+      HEALTH_FILE: /opt/deckhead/health/health.json
     env_file:
       - /etc/deckhead/secrets/console.env   # BAIT_SEED and, when set, ANALYST_URL, ANALYST_MODEL, ANALYST_API_KEY (root 0600)
     volumes:
       - /opt/deckhead/detections:/opt/deckhead/detections:ro
       - /var/lib/deckhead/geo:/opt/deckhead/geo:ro
+      - /var/lib/deckhead/health:/opt/deckhead/health:ro
     tmpfs:
       - /tmp:size=16m,mode=1777
     mem_limit: 512m

@@ -4,7 +4,7 @@
 import { button, el, on } from "./dom.js";
 import { formatUtc, parseUtc } from "./fmt.js";
 
-export const VIEWS = ["overview", "search", "sources", "map", "tripwires", "hunts"];
+export const VIEWS = ["overview", "search", "sources", "map", "tripwires", "hunts", "report"];
 export const PRESETS = [["15m", 900], ["1h", 3600], ["6h", 21600], ["24h", 86400], ["7d", 604800], ["30d", 2592000]];
 const PRESET_S = Object.fromEntries(PRESETS);
 

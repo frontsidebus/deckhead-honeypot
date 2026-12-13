@@ -137,12 +137,20 @@ resource "digitalocean_droplet" "this" {
 
   lifecycle {
     create_before_destroy = true
+    replace_triggered_by  = [terraform_data.rebuild]
     # The size is chosen when a droplet is created and then left alone. Without
     # this, a size that sells out or a cheaper one appearing would resize every
     # running sensor on the next apply. To resize on purpose, replace the
     # droplet: terraform apply -replace=<address>.
     ignore_changes = [size]
   }
+}
+
+# Holds the rebuild token so that a change to it can replace the droplet.
+# Always present: replace_triggered_by cannot refer to a resource with no
+# instances.
+resource "terraform_data" "rebuild" {
+  input = var.rebuild_token
 }
 
 resource "digitalocean_reserved_ip" "this" {

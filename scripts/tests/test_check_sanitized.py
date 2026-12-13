@@ -14,7 +14,9 @@ PEM = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
 PUBLIC_IP = ".".join(["8", "8", "4", "4"])
 HOME = "/home/" + "fakeoperator" + "/src"
 MAIL = "someone" + "@" + "fakecorp.io"
-ARN = "arn:aws:iam::" + "4" * 5 + "1234567" + ":role/x"
+ACCOUNT = "4" * 5 + "1234567"
+ARN = "arn:aws:iam::" + ACCOUNT + ":role/x"
+PGP = "-----BEGIN " + "PGP PRIVATE KEY BLOCK-----"
 
 
 @pytest.fixture
@@ -52,6 +54,15 @@ def test_clean_repo_passes(repo, env):
     assert "site patterns NOT checked" in run(repo, env, "--all", "--regex-only").stdout
 
 
+def test_it_leaves_no_temporary_file_behind(repo, env, tmp_path):
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    (repo / "notes.md").write_text("host a.%s\n" % ZONE)
+    assert run(repo, env, "--all", TMPDIR=str(scratch)).returncode == 1
+    assert run(repo, env, "--all", "--regex-only", TMPDIR=str(scratch)).returncode == 0
+    assert list(scratch.iterdir()) == []
+
+
 def test_no_pattern_source_is_an_error_unless_regex_only(repo, env):
     (repo / ".sanitize-patterns").unlink()
     r = run(repo, env, "--all")
@@ -67,6 +78,23 @@ def test_site_pattern_hit_never_prints_the_value(repo, env):
     assert ZONE not in (r.stdout + r.stderr).lower()
     assert run(repo, env, "--staged").returncode == 0     # not staged yet
     assert run(repo, env, "--all").returncode == 1
+
+
+def test_a_patterns_file_with_only_comments_is_not_a_full_check(repo, env):
+    (repo / ".sanitize-patterns").write_text("# nothing yet\n\n")
+    r = run(repo, env, "--all")
+    assert r.returncode == 2 and "site patterns are empty" in r.stderr
+    assert run(repo, env, "--all", "--regex-only").returncode == 0
+
+
+def test_the_patterns_file_can_live_outside_the_repo(repo, env, tmp_path):
+    elsewhere = tmp_path / "patterns"
+    (repo / ".sanitize-patterns").rename(elsewhere)
+    (repo / "notes.md").write_text("host a.%s\n" % ZONE)
+    assert run(repo, env, "--all").returncode == 2
+    r = run(repo, env, "--all", DECKHEAD_SANITIZE_PATTERNS=str(elsewhere))
+    assert r.returncode == 1 and "notes.md:1: site-pattern #2" in r.stdout
+    assert run(repo, env, "--all", DECKHEAD_SANITIZE_PATTERNS=str(tmp_path / "missing")).returncode == 2
 
 
 def test_env_regex_is_used_too(repo, env):
@@ -97,7 +125,14 @@ def test_tracked_patterns_file_is_refused(repo, env):
                                         ("private-key", PEM), ("public-ipv4", "dns " + PUBLIC_IP + " ok"),
                                         ("home-path", "cd " + HOME), ("email", "mail " + MAIL),
                                         ("aws-account-id", "https://sqs.us-east-1.amazonaws.com/" + "5" * 4 + "12345678/q"),
-                                        ("token", "t=" + "ghp_" + "a" * 36)])
+                                        ("token", "t=" + "ghp_" + "a" * 36),
+                                        ("aws-account-id", "arn:aws:sts::" + ACCOUNT),
+                                        ("aws-account-id", "bucket = deckhead-raw-" + ACCOUNT),
+                                        ("aws-account-id", 'account_id = "' + ACCOUNT + '"'),
+                                        ("aws-account-id", "https://" + ACCOUNT + ".signin.aws.amazon.com/console"),
+                                        ("private-key", PGP), ("public-ipv4", "SENSOR_IP=" + PUBLIC_IP),
+                                        ("public-ipv4", "allow " + PUBLIC_IP + "/32;"),
+                                        ("public-ipv4", "curl http://" + PUBLIC_IP + ":8080/x")])
 def test_generic_checks(repo, env, check, text):
     (repo / "terraform").mkdir(exist_ok=True)
     (repo / "terraform/main.tf").write_text("# header\n" + text + "\n")
@@ -129,7 +164,9 @@ def test_documentation_values_are_not_flagged(repo, env):
         "version 1.24.0.2-ubuntu, Mozilla/5.0 Chrome/130.0.0.0 Safari/537.36, v2.16.0.1",
         "ops@example.com a@b.example.test git@github.com:org/repo.git actions/checkout@v4 img:1.2.3@sha256:ab",
         "/home/ubuntu/.ssh /home/user/x /Users/username arn:aws:s3:::bucket/key arn:aws:iam::123456789012:root",
-        "AKIAIOSFODNN7EXAMPLE"]) + "\n")
+        "AKIAIOSFODNN7EXAMPLE deckhead-raw-123456789012 account_id = 123456789012 order 555512345678",
+        "100.64.0.1 198.18.0.1 224.0.0.1 255.255.255.255 203.0.113.0/24 host=192.0.2.7 fastapi==0.115.0.1 nginx-1.24.0.2",
+        "-----BEGIN CERTIFICATE----- -----BEGIN PUBLIC KEY-----"]) + "\n")
     r = run(repo, env, "--all")
     assert r.returncode == 0, r.stdout
 

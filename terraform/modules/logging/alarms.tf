@@ -12,7 +12,8 @@ resource "aws_sns_topic" "alerts" {
 
   # Not encrypted on purpose: CloudWatch alarms cannot publish to a topic
   # encrypted with the AWS managed SNS key, and the messages carry only alarm
-  # names and metric values.
+  # names, metric values and, for a sensor tripwire, the name, time and source
+  # address of one API call.
 }
 
 resource "aws_sns_topic_policy" "alerts" {
@@ -30,6 +31,19 @@ resource "aws_sns_topic_policy" "alerts" {
         Condition = {
           StringEquals = { "aws:SourceAccount" = local.account_id }
           ArnLike      = { "aws:SourceArn" = "arn:${local.partition}:cloudwatch:${local.region}:${local.account_id}:alarm:${var.name_prefix}-*" }
+        }
+      },
+      {
+        # The sensor tripwires (fleet stack) send the matched CloudTrail call
+        # here as well as raising an alarm.
+        Sid       = "EventRulesInThisAccount"
+        Effect    = "Allow"
+        Principal = { Service = "events.amazonaws.com" }
+        Action    = "sns:Publish"
+        Resource  = aws_sns_topic.alerts.arn
+        Condition = {
+          StringEquals = { "aws:SourceAccount" = local.account_id }
+          ArnLike      = { "aws:SourceArn" = "arn:${local.partition}:events:${local.region}:${local.account_id}:rule/${var.name_prefix}-*" }
         }
       },
       {

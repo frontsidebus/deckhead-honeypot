@@ -24,15 +24,17 @@ Secrets are never printed and never passed on a command line: the API key is rea
 environment or from stdin, and values reach `aws ssm put-parameter` as --cli-input-json on
 an unnamed temporary file.
 
-The API key: Pocket ID has no long-lived admin token by default. Use the temporary
-STATIC_API_KEY procedure on the Pocket ID host (the owner's "walter" backend):
+The API key: Pocket ID has no long-lived admin token by default. On the host that runs
+Pocket ID, add STATIC_API_KEY=<random> to its environment file, restart it, run this script,
+then remove the line and restart again. With Docker Compose, where <pocket-id.env> and
+<compose.yaml> stand for that host's own files:
 
     K=$(openssl rand -hex 32)
-    echo "STATIC_API_KEY=$K" | sudo tee -a /srv/webui/pocket-id.env >/dev/null
-    sudo docker compose -f /srv/webui/compose.yaml up -d pocket-id
+    echo "STATIC_API_KEY=$K" | sudo tee -a <pocket-id.env> >/dev/null
+    sudo docker compose -f <compose.yaml> up -d pocket-id
     #   ... run this script with that key (below) ...
-    sudo sed -i '/^STATIC_API_KEY=/d' /srv/webui/pocket-id.env        # ALWAYS remove it
-    sudo docker compose -f /srv/webui/compose.yaml up -d pocket-id; unset K
+    sudo sed -i '/^STATIC_API_KEY=/d' <pocket-id.env>        # ALWAYS remove it
+    sudo docker compose -f <compose.yaml> up -d pocket-id; unset K
 
     read -rs POCKETID_API_KEY && export POCKETID_API_KEY     # paste the key; no echo
     python3 mgmt/pocketid/bootstrap.py --id-host id.example.test \\
@@ -40,12 +42,11 @@ STATIC_API_KEY procedure on the Pocket ID host (the owner's "walter" backend):
     unset POCKETID_API_KEY
 
 Without POCKETID_API_KEY in the environment the key is read from stdin (no echo on a tty).
---id-url overrides the API base, for running next to Pocket ID (http://<backend>:1411)
+--id-url overrides the API base, for running next to Pocket ID (http://<pocket-id-host>:1411)
 instead of through the public edge. --print-only makes no API or AWS call at all and lists
 what would be done.
 
-API: Pocket ID v2 REST API with the X-API-KEY header. Endpoint shapes follow the owner's
-walter/webui/pocketid-bootstrap.py, except client secrets, which use v2.16.0's
+API: Pocket ID v2 REST API with the X-API-KEY header. Client secrets use v2.16.0's
 /api/oidc/clients/<id>/secrets (plural; checked against the v2.16.0 source); if a call fails
 after an upgrade, compare with the instance's API reference before retrying.
 """
@@ -207,7 +208,7 @@ def main(argv=None):
     p = argparse.ArgumentParser(description="Create the Deckhead groups and OIDC clients in Pocket ID "
                                             "and store client ids and secrets in SSM.")
     p.add_argument("--id-host", required=True, help="Pocket ID host name (the OIDC issuer)")
-    p.add_argument("--id-url", help="API base URL if not https://<id-host> (e.g. http://10.100.0.2:1411)")
+    p.add_argument("--id-url", help="API base URL if not https://<id-host> (e.g. http://<pocket-id-host>:1411)")
     p.add_argument("--console-host", required=True)
     p.add_argument("--grafana-host", required=True)
     p.add_argument("--console-group", default="deckhead-console")

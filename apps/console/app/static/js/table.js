@@ -1,6 +1,8 @@
 /* Hits table shared by Search and Hunts: selectable columns, expandable rows with pretty JSON,
-   click-to-filter values, and client-side export of the current page. */
+   click-to-filter values, the model's reading of one event on request, and client-side export of
+   the current page. */
 
+import { eventReading } from "./analysis.js";
 import { button, el, on } from "./dom.js";
 import { cell, flatten, pick, time } from "./fmt.js";
 
@@ -17,7 +19,7 @@ function valueCell(field, value, onFilter) {
   return td;
 }
 
-function detail(hit, onFilter) {
+function detail(hit, onFilter, analyse) {
   const dl = el("dl", { class: "kv" });
   for (const [k, v] of flatten(hit)) {
     if (k.startsWith("_")) continue;
@@ -31,11 +33,12 @@ function detail(hit, onFilter) {
   }
   const pre = el("pre", { class: "json", tabindex: "0", "aria-label": "event JSON" });
   pre.textContent = JSON.stringify(hit, (k, v) => (k.startsWith("_") ? undefined : v), 2);
-  return el("div", {}, dl, el("details", {}, el("summary", { class: "note", text: "raw JSON" }), pre));
+  return el("div", {}, analyse ? eventReading(hit, analyse) : null, dl, el("details", {}, el("summary", { class: "note", text: "raw JSON" }), pre));
 }
 
-/* hits: raw documents. columns: dotted field names. onFilter(field, value, negate) or null. */
-export function hitsTable(hits, columns, { onFilter = null, empty = "no events match" } = {}) {
+/* hits: raw documents. columns: dotted field names. onFilter(field, value, negate) or null.
+   analyse: an `eventAnalyser` (analysis.js) to offer a reading of each event, or null. */
+export function hitsTable(hits, columns, { onFilter = null, empty = "no events match", analyse = null } = {}) {
   const head = el("tr", {}, el("th", { scope: "col" }, el("span", { class: "dim", text: "" })), columns.map((c) => el("th", { scope: "col", text: c })));
   const body = el("tbody");
   if (!hits.length) body.append(el("tr", {}, el("td", { colspan: columns.length + 1, class: "dim", text: empty })));
@@ -45,7 +48,7 @@ export function hitsTable(hits, columns, { onFilter = null, empty = "no events m
     let open = null;
     const flip = () => {
       if (open) { open.remove(); open = null; }
-      else { open = el("tr", { class: "detail" }, el("td", { colspan: columns.length + 1 }, detail(hit, onFilter))); row.after(open); }
+      else { open = el("tr", { class: "detail" }, el("td", { colspan: columns.length + 1 }, detail(hit, onFilter, analyse))); row.after(open); }
       toggle.setAttribute("aria-expanded", String(!!open));
       toggle.textContent = open ? "▾" : "▸";
       row.setAttribute("class", open ? "is-open" : "");
@@ -71,7 +74,7 @@ export function columnPicker(all, selected, onChange) {
 }
 
 /* ---- export of the page in view; built in the browser, nothing is requested from the server ---- */
-function download(name, mime, text) {
+export function download(name, mime, text) {
   const url = URL.createObjectURL(new Blob([text], { type: mime }));
   const a = el("a", { download: name });
   a.href = url;

@@ -6,11 +6,12 @@ import { VIEWS, parseHash } from "./state.js";
 import * as hunts from "./views/hunts.js";
 import * as map from "./views/map.js";
 import * as overview from "./views/overview.js";
+import * as report from "./views/report.js";
 import * as search from "./views/search.js";
 import * as sources from "./views/sources.js";
 import * as tripwires from "./views/tripwires.js";
 
-const views = { overview, search, sources, map, tripwires, hunts };
+const views = { overview, search, sources, map, tripwires, hunts, report };
 const root = $("#view");
 let generation = 0;
 let refreshTimer = null;

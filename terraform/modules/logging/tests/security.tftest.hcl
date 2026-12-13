@@ -337,3 +337,19 @@ run "rejects_retention_shorter_than_tiering" {
 
   expect_failures = [var.raw_retention_days]
 }
+
+run "only_alarms_and_event_rules_of_this_prefix_may_publish" {
+  command = plan
+
+  assert {
+    condition = {
+      for st in jsondecode(aws_sns_topic_policy.alerts.policy).Statement :
+      st.Sid => [st.Principal, try(st.Condition.ArnLike["aws:SourceArn"], null)] if st.Effect == "Allow"
+      } == {
+      CloudWatchAlarmsInThisAccount = [{ Service = "cloudwatch.amazonaws.com" }, "arn:aws:cloudwatch:us-east-1:123456789012:alarm:deckhead-*"]
+      EventRulesInThisAccount       = [{ Service = "events.amazonaws.com" }, "arn:aws:events:us-east-1:123456789012:rule/deckhead-*"]
+    }
+    error_message = "Exactly two services may publish to the alerts topic, each only for resources named deckhead-*."
+  }
+}
+

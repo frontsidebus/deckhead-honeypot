@@ -10,9 +10,14 @@
 #       step has put each value under its GitHub name.
 #
 # DECKHEAD_SENSORS is a variable, not a secret, so its value is read and
-# checked as well: it must be a JSON object with at least one sensor. The
-# workflow applies with -auto-approve, and an empty map would plan the
-# destruction of every sensor.
+# checked as well: it must be a JSON object with at least one sensor, each of
+# a provider the fleet stack knows. The workflow applies with -auto-approve,
+# and an empty map would plan the destruction of every sensor.
+#
+# Which provider tokens are needed follows from the sensors: a DigitalOcean
+# token pair only with a DigitalOcean sensor, a Linode pair only with a Linode
+# sensor, and nothing for AWS sensors, which are created with the role the job
+# already has. A fleet on one provider never has to set another's secrets.
 #
 # Exit codes: 0 nothing missing, 1 something required is missing or unusable,
 # 2 bad invocation or GitHub could not be asked.
@@ -54,7 +59,11 @@ command -v jq >/dev/null || { echo "jq is not installed" >&2; exit 2; }
 # repository) and env-secret (visible to the apply job: on the environment,
 # or on the repository).
 
-VARS="" SECRETS="" ENV_SECRETS="" SENSORS=""
+VARS="" SECRETS="" ENV_SECRETS="" SENSORS="" REGION=""
+# The providers of terraform/stacks/fleet (its sensors variable refuses any
+# other). scripts/tests/test_provider_lists.py keeps the two in step.
+PROVIDERS='["digitalocean", "linode", "aws"]'
+REGION_RE='^[a-z]{2}(-[a-z]+)+-[0-9]$'
 MISSING=() NOTES=()
 
 load_github() {
@@ -69,6 +78,7 @@ load_github() {
     { echo "could not list the variables of $repo (admin access to the repository is needed)" >&2; exit 2; }
   VARS=$(jq -r '.[].name' <<<"$vars")
   SENSORS=$(jq -r '.[] | select(.name == "DECKHEAD_SENSORS") | .value' <<<"$vars")
+  REGION=$(jq -r '.[] | select(.name == "DECKHEAD_AWS_REGION") | .value' <<<"$vars")
   SECRETS=$(gh secret list -R "$repo" --json name --jq '.[].name' 2>/dev/null) ||
     { echo "could not list the secrets of $repo (admin access to the repository is needed)" >&2; exit 2; }
   if ! ENV_SECRETS=$(gh secret list -R "$repo" --env "$ENVIRONMENT" --json name --jq '.[].name' 2>/dev/null); then
@@ -129,10 +139,18 @@ sensors_problem() {
     echo "is not a JSON object of sensors keyed by sensor id"
   elif ! jq -e 'length > 0' >/dev/null 2>&1 <<<"$json"; then
     echo "is an empty map, which would plan the destruction of every sensor"
+  elif ! jq -e --argjson known "$PROVIDERS" 'all(.[]; .provider as $p | $known | index($p))' >/dev/null 2>&1 <<<"$json"; then
+    echo "has a sensor whose provider is not digitalocean, linode or aws"
   fi
 }
 
 uses_provider() { jq -e --arg p "$1" 'any(.[]; .provider == $p)' >/dev/null 2>&1 <<<"$SENSORS"; }
+
+# Is an AWS sensor in a region other than the core stack's? The apply role is
+# only allowed the regions the bootstrap stack was given.
+aws_sensor_elsewhere() {
+  jq -e --arg core "${REGION:-us-east-1}" 'any(.[]; .provider == "aws" and .region != $core)' >/dev/null 2>&1 <<<"$SENSORS"
+}
 
 # ------------------------------------------------------------------- main
 
@@ -141,6 +159,7 @@ if [[ $mode == github ]]; then
   echo "Deploy workflow preflight for $repo (names only; nothing is changed)"
 else
   SENSORS=${DECKHEAD_SENSORS:-}
+  REGION=${DECKHEAD_AWS_REGION:-}
   echo "Deploy workflow preflight, $mode job (names only)"
 fi
 
@@ -149,6 +168,11 @@ if [[ -z $problem ]]; then
   printf '  ok       %-19s %s\n' variable DECKHEAD_SENSORS
   uses_provider digitalocean && want_do=1 || want_do=0
   uses_provider linode && want_li=1 || want_li=0
+  # Nothing is required for it, and nothing is checked from here: the note is
+  # the one thing an operator has to have done by hand.
+  if aws_sensor_elsewhere; then
+    NOTES+=("an AWS sensor is outside the core region: that region must be in sensor_regions of terraform/bootstrap, applied by hand, or the apply is denied")
+  fi
 else
   printf '  UNUSABLE %-19s %s %s\n' variable DECKHEAD_SENSORS "$problem"
   MISSING+=("DECKHEAD_SENSORS")
@@ -159,6 +183,15 @@ fi
 [[ $mode == apply ]] || need variable AWS_PLAN_ROLE_ARN
 [[ $mode == plan ]] || need variable AWS_APPLY_ROLE_ARN
 need variable TF_STATE_BUCKET
+# A variable, not a secret, so its value can be checked. Unset means us-east-1.
+if [[ -z $REGION ]]; then
+  printf '  not set  %-19s %s (optional: %s)\n' variable DECKHEAD_AWS_REGION "us-east-1 is used"
+elif [[ $REGION =~ $REGION_RE ]]; then
+  printf '  ok       %-19s %s\n' variable DECKHEAD_AWS_REGION
+else
+  printf '  UNUSABLE %-19s %s %s\n' variable DECKHEAD_AWS_REGION "is not an AWS region name"
+  MISSING+=("DECKHEAD_AWS_REGION")
+fi
 need secret TF_STATE_KMS_KEY_ARN
 need secret DECKHEAD_ZONE
 need secret DECKHEAD_ID_HOST

@@ -164,14 +164,54 @@ run "linode_default_has_no_admin_ingress" {
   }
 
   assert {
-    condition     = linode_instance.this.metadata[0].user_data == base64encode("#cloud-config\n") && linode_instance.this.disk_encryption == "enabled" && linode_instance.this.private_ip == false
+    condition     = linode_instance.this[0].metadata[0].user_data == base64encode("#cloud-config\n") && linode_instance.this[0].disk_encryption == "enabled" && linode_instance.this[0].private_ip == false
     error_message = "User data goes through the Metadata service, base64-encoded; disk encryption on; no private IP."
   }
 
   assert {
-    condition     = linode_instance.this.authorized_keys == null && linode_instance.this.authorized_users == null && length(linode_reserved_ip.this) == 0
+    condition     = linode_instance.this[0].authorized_keys == null && linode_instance.this[0].authorized_users == null && length(linode_reserved_ip.this) == 0 && length(linode_instance.fixed) == 0
     error_message = "No SSH keys are installed for root and no reserved IP by default."
   }
+
+  assert {
+    condition     = linode_instance.this[0].tags == toset(["deckhead", "deckhead-sensor-li-us-east-01"]) && linode_instance.this[0].backups_enabled == false
+    error_message = "The instance carries the fleet tag and its own sensor tag, which the fleet audit groups by, and has backups off."
+  }
+}
+
+run "linode_without_metadata_egress" {
+  command = plan
+
+  module {
+    source = "../../modules/sensor-linode"
+  }
+
+  variables {
+    sensor_id             = "li-us-east-01"
+    region                = "us-east"
+    allow_metadata_egress = false
+  }
+
+  assert {
+    condition     = [for r in linode_firewall.this.outbound : "${r.protocol}/${r.ports}"] == ["TCP/443", "TCP/53", "UDP/53", "UDP/123"]
+    error_message = "Outbound must be 443, DNS and NTP only."
+  }
+}
+
+run "linode_refuses_open_admin" {
+  command = plan
+
+  module {
+    source = "../../modules/sensor-linode"
+  }
+
+  variables {
+    sensor_id   = "li-us-east-01"
+    region      = "us-east"
+    admin_cidrs = ["0.0.0.0/0"]
+  }
+
+  expect_failures = [var.admin_cidrs]
 }
 
 run "linode_admin_only_from_admin_cidrs" {
@@ -186,6 +226,11 @@ run "linode_admin_only_from_admin_cidrs" {
     region         = "us-east"
     admin_cidrs    = ["192.0.2.10/32"]
     admin_ssh_port = 22022
+  }
+
+  assert {
+    condition     = length([for r in linode_firewall.this.inbound : r if r.label == "admin-ssh"]) == 1
+    error_message = "One admin rule."
   }
 
   assert {
@@ -209,4 +254,19 @@ run "linode_admin_port_collision_is_refused" {
   }
 
   expect_failures = [linode_firewall.this]
+}
+
+run "digitalocean_admin_port_collision_is_refused" {
+  command = plan
+
+  module {
+    source = "../../modules/sensor-digitalocean"
+  }
+
+  variables {
+    admin_cidrs    = ["192.0.2.10/32"]
+    admin_ssh_port = 8080
+  }
+
+  expect_failures = [digitalocean_firewall.this]
 }

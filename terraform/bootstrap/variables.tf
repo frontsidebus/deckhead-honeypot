@@ -4,6 +4,17 @@ variable "region" {
   default     = "us-east-1"
 }
 
+variable "sensor_regions" {
+  description = "AWS regions, besides `region`, in which the apply role may create AWS sensors (the fleet stack's sensors with provider = \"aws\"). Empty (the default) means AWS sensors can only be created in `region`. Add a region here and apply this stack before adding a sensor there, or the deploy is denied."
+  type        = list(string)
+  default     = []
+
+  validation {
+    condition     = alltrue([for r in var.sensor_regions : can(regex("^[a-z]{2}(-[a-z]+)+-[0-9]$", r))])
+    error_message = "sensor_regions must be AWS region names such as eu-central-1, without wildcards."
+  }
+}
+
 variable "github_sub_claim_prefix" {
   description = <<-EOT
     Prefix of the GitHub Actions OIDC `sub` claim for this repository, in the

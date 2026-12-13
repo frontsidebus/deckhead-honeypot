@@ -7,14 +7,15 @@ A log query and agent-signal analysis tool over Quickwit, for the three Deckhead
 | View | What it is for |
 |---|---|
 | Overview | **Signals** first: the findings of the last 24 hours that deserve a look, ranked, each with its facts, links to the evidence and (when a model is configured) what it likely means and what to hunt next. Then events and sources per log type over 24 h, bait served (events and distinct sources) and tripwire hits, top-scored sources, fleet health per sensor and log type, and what each sensor sent itself (outbound events and destination ports) |
-| Search | Free query over one index: histogram (drag to zoom), hits table with selectable columns, expandable rows, click-to-filter, facets, paging, CSV/NDJSON export of the page; state lives in the URL hash |
+| Search | Free query over one index: histogram (drag to zoom), hits table with selectable columns, expandable rows, click-to-filter, facets, paging, CSV/NDJSON export of the page; state lives in the URL hash. With a model configured: **Ask** turns a question in plain language into a query, and an open row has **analyse this event** (see "Asking the model") |
 | Sources | Source addresses ranked by agent-likelihood; per source: score breakdown with evidence, request-gap histogram, cross-protocol timeline, fingerprints, bait uptake |
 | Tripwires | Bait from serve to use: per placement how often and to how many sources it was served and when last, next to its uses; every use with serve→use latency; what the SSH token search covered and the seed/sensor self-check |
-| Hunts | Saved queries from `detections/hunts`, run and browsed with the same table |
+| Hunts | Saved queries from `detections/hunts`, run and browsed with the same table, "analyse this event" included |
+| Report | One UTC day's agent-likely sources written to be shared: the sources, the behaviours they showed with how to look for each in other logs, and the client fingerprints seen. As a page, as Markdown for an agent to read, and as JSON. Names no sensor, no bait and nothing typed at a decoy (see "Daily report") |
 | Map | Where the traffic came from: sources per country and per network (ASN), drawn towards the sensors they reached, sized on a logarithmic scale by events or by distinct sources, coloured by the highest agent-likelihood band among the scored sources. Context, not a signal (see "Traffic map") |
 
 No framework and no build step: vanilla JS modules, inline SVG, hand-written CSS, self-hosted OFL
-fonts. The stack, the theme and the edge pattern are the ones the walter telemetry dashboard uses.
+fonts.
 
 ## Layout
 
@@ -31,18 +32,19 @@ app/
   service.py               endpoint logic: bounded searches in, shaped JSON out
   scoring.py               agent-likelihood signals and score (pure, no I/O)
   brief.py                 the Overview's signals: which findings to show first (pure)
-  analyst.py               the only model client: sends the findings, validates the reading that comes back
+  report.py                the daily report: what may be shared of a day's agent-likely sources, and its Markdown (pure)
+  analyst.py               the only model client: findings, one event, or a question go out; a validated reading or query comes back
   tripwires.py             bait served/used correlation (pure)
   events.py                field access over nested/flat events, timestamps, one-line summaries
   bait.py                  adapter over lib/deckhead_bait
   hunts.py                 hunt YAML schema and loader
-  fields.py                field catalogue, default columns, facet fields per index
+  fields.py                field catalogue, default columns, facet fields per index; what a model is told about the fields
   geo.py                   address -> country, AS number and organisation from two local DB-IP Lite files
   mmdb.py                  the MaxMind DB reader geo.py uses (standard library only)
   geodata.py               static tables: country label points, sensor region positions, hosting ASNs
   trafficmap.py            shapes per-address counts into the map's countries and networks (pure)
   ownaddr.py               which addresses are a sensor's own, decided from Suricata's flows (pure)
-  static/                  index.html, app.css, js/ (dom, api, state, fmt, charts, table, views/*), fonts/
+  static/                  index.html, app.css, js/ (dom, api, state, fmt, charts, table, analysis, views/*), fonts/
 tests/                     pytest, offline; fake_quickwit.py and synth.py are reused by the smoke run
 ```
 
@@ -60,6 +62,7 @@ In the image the package is `/srv/deckhead_console` and the shared library is `/
 | `HUNTS_DIR` | `/opt/deckhead/detections/hunts` | Directory of hunt YAML files, mounted read-only. |
 | `GEO_COUNTRY_DB` | `/opt/deckhead/geo/dbip-country-lite.mmdb` | DB-IP "IP to Country Lite" MMDB, mounted read-only. Missing or unreadable: the console starts, the map has no nodes and says why. |
 | `GEO_ASN_DB` | `/opt/deckhead/geo/dbip-asn-lite.mmdb` | DB-IP "IP to ASN Lite" MMDB. Missing: the map works without networks. |
+| `HEALTH_FILE` | `/opt/deckhead/health/health.json` | Alarm states and sensor fingerprints, written by `deckhead-health` on the mgmt host and mounted read-only. Missing: the "Sensor integrity and alarms" panel says so and nothing else changes. |
 | `ANALYST_URL` | empty | Base URL of an OpenAI-compatible API (`https://host[:port]/v1`); the console posts to `/chat/completions` under it. `https` only. |
 | `ANALYST_MODEL` | empty | Model name to ask for. |
 | `ANALYST_API_KEY` | empty | Bearer key for that endpoint. All three or none: with one missing or malformed the analysis is off and the Signals panel says which variable, never its value. |
@@ -92,14 +95,16 @@ for 2 minutes. Messages contain sensor ids and counts only.
 
 JSON, same-origin. Errors are `{"error": {"code", "message"}}`. Times are unix seconds; `from` is
 inclusive, `to` exclusive; when omitted the range is the last 24 h. `POST` bodies must be
-`application/json`, at most 16 KiB, with no unknown keys.
+`application/json`, at most 16 KiB (128 KiB for `events/analyse`), with no unknown keys.
 
 | Endpoint | Request | Response |
 |---|---|---|
 | `GET /healthz` | | `ok` |
 | `GET /api/v1/me` | | `user`, `email` (sanitised `X-Forwarded-*`, display only), `quickwit_ready`, `bait_resolution`, `sensors_configured`, `bait_check {status: ok\|warn\|unknown, seed, sensors, messages[]}` |
-| `GET /api/v1/indexes` | | per index: `docs`, `size_bytes`, `splits`, min/max timestamp, `fields` (contract fields plus names seen in recent hits), `default_columns`, `facet_fields`; and `limits` |
+| `GET /api/v1/indexes` | | per index: `docs`, `size_bytes`, `splits`, min/max timestamp, `fields` (contract fields plus names seen in recent hits), `default_columns`, `facet_fields`; `limits`; `analysis {enabled, model, problem}` (whether a model is configured) |
 | `POST /api/v1/search` | `{index, query, from, to, limit, offset, sort}` | `hits`, `count`, `took_ms`, `histogram {interval_s, buckets[{t, count}]}` |
+| `POST /api/v1/search/ask` | `{index, text, from?, to?}`: a question of 3 to 400 characters and the index selected | `index`, `query`, `range_s` (the period the question named, in seconds, or `null` for the range given), `range` (the preset of that length, if there is one), `range_limited` (the period was cut to 31 days), `from`, `to`, `count` (events the query matches in that range), `explanation`, `model`, `duration_s`. 409 when the analysis is off, 429 when two requests already wait on the model, 502 when the model failed or wrote no usable query |
+| `POST /api/v1/events/analyse` | `{index, event}`: one hit as a search returned it | `summary`, `actor` (`scanner`, `bot`, `human`, `ai_agent`, `unclear`), `confidence`, `next_steps[]`, `hunts[]`, `model`, `generated_at`, `duration_s`, `sent {fields, fields_total, before, after}`. Same refusals |
 | `POST /api/v1/facets` | `{index, query, from, to, fields[], size}` | `facets {field: {buckets[{value, count}], error?}}` |
 | `GET /api/v1/hunts` | | `hunts[]` (schema in `detections/README.md`), `errors[]` for invalid files |
 | `POST /api/v1/hunts/run` | `{id, from?, to?, limit?, offset?}` | as search, plus `hunt`, `groups[]` when the hunt has `group_by`, `_bait` per hit when it has `annotate: bait` |
@@ -107,6 +112,8 @@ inclusive, `to` exclusive; when omitted the range is the last 24 h. `POST` bodie
 | `GET /api/v1/fleet` | | per sensor: `status` (`ok`, `degraded`, `no_data`), per log type `status` (`ok`, `stale`, `no_data`, `error`), `last`, `age_s`, `events_1h`, `events_24h`; `own_addresses[]` (learned, see "A sensor's own traffic"); `outbound {events_24h, top_ports[{port, count}]}`, or `null` while the address is not known; `own_min_sources` (how many distinct sources teach an address) |
 | `GET /api/v1/brief` | | `findings[]` (at most 8, ranked): `id`, `kind` (`bait_use`, `agent_source`, `sensor_outbound`, `sensor_health`, `ssh_cluster`, `volume_surge`), `severity`, `title`, `subject {type, value}`, `facts[{label, value}]`, `pivots[{label, view, arg, params}]`, `analysis {meaning, confidence, next_steps[], hunts[]}` or `null`; `total` (findings before the cut); `analysis {enabled, problem, running, model, generated_at, age_s, duration_s, headline, assessment, error {at, message}, retry_after_s}`; `errors`. Asking for it starts an analysis when one is due (see "Signals") |
 | `POST /api/v1/brief/analyse` | `{}` | Starts an analysis now; `analysis` as above. 409 when the analysis is off or one is running, 429 within five minutes of the last start |
+| `GET /api/v1/report?date` | `date` is a UTC day, `YYYY-MM-DD`; the last finished day when omitted | `date`, `from`, `to`, `complete`, `generated_at`, `scope {sensors, surfaces}`, `totals {events, sources, ranked, distinct, by_band}`, `listed`, `not_listed`, `sources[]` (`src_ip`, `country`, `asn`, `network`, `score`, `band`, `first_seen`, `last_seen`, `events`, `surfaces`, `sensors_reached`, `signals[{id, class, title, points, detail}]`, `bait {uses, kinds, pivots, fastest_serve_to_use_s}`, `fingerprints {kind: [values]}`), `behaviours[{id, class, title, description, sources, detect}]`, `fingerprints[{kind, value, sources, strongest_band, src_ips}]`, `networks[]`, `caveats[]`, `withheld[]`, `geo`, `errors`, and `markdown` (the same report as text). 400 for a day that is malformed, in the future or more than 400 days old |
+| `GET /api/v1/report.md?date` | as above | the Markdown alone, `text/markdown`, as an attachment |
 | `GET /api/v1/sources?from&to&limit` | | ranked sources: events, sensors, protocols, `score`, `band`, fired `signals`; `from` and `to` are the range the answer covers (see "Caching") |
 | `GET /api/v1/sources/{ip}?from&to` | | `score`, `band`, `signals[]` with evidence, `limits_applied`, `features`, `timeline[]`, `fingerprints`, `bait {served, used}`, `own_address_of[]` (sensor ids, when the address is a sensor's own) |
 | `GET /api/v1/tripwires?from&to` | | `rows[]` (one per bait use); `by_placement[]`: every known or served placement with `uses`, `sources`, `pivots`, `median_latency_s`, `served`, `served_sources`, `last_served`, `known`, used ones first, then by serves; `funnel {served_events, served_sources, uses, use_sources}`; `by_kind`; `placements`; `scan` (`decoy_matched`, `decoy_fetched`, `cowrie_targeted`, `cowrie_targeted_requests`, `cowrie_targeted_truncated`, `cowrie_needles_skipped`, `cowrie_candidates`, `cowrie_scanned`); `bait_check` |
@@ -215,8 +222,8 @@ refreshes.
 
 With `ANALYST_URL`, `ANALYST_MODEL` and `ANALYST_API_KEY` set, the findings are sent to that
 endpoint (`analyst.py`) and each comes back with what it likely means, a confidence and up to three
-next steps; the panel gets a headline and a short assessment. The request follows the walter
-digest: `/chat/completions`, a `json_schema` response format built per request, low temperature, a
+next steps; the panel gets a headline and a short assessment. The request is a plain
+OpenAI-compatible one: `/chat/completions`, a `json_schema` response format built per request, low temperature, a
 bounded `max_tokens`. A server that rejects the schema is asked again without the llama-specific
 `chat_template_kwargs`, then with plain `json_object`; the shape that worked is remembered.
 
@@ -244,6 +251,119 @@ bounded `max_tokens`. A server that rejects the schema is asked again without th
   endpoint's own text) above findings that are unaffected.
 
 The analysis is kept in memory: a restarted console asks again when the Overview is next opened.
+
+### Asking the model
+
+The same endpoint answers two requests the analyst makes by hand and waits for. Both are off, with
+the control disabled and saying why, when `ANALYST_*` is not set. At most two wait on the model at
+a time; the Overview's background run is separate.
+
+**Ask (Search).** A question in plain language becomes a query. The model picks the index, writes
+the query and, when the question names a period that ends now ("the last 12 hours"), says how
+long it is; any length up to 31 days is used as asked, as a preset when it is one and as a custom
+range otherwise. The console puts all three into the Search view and runs it like a typed query; the line under the box says which
+model wrote it, for which question, and what the model says it matches.
+
+- **What is sent.** The question (bait secrets replaced by `[bait]`), the index selected, and for
+  each index its description, field names, which fields are tokenized and a few known values, all
+  from `fields.py`. **Nothing recorded by a sensor**: no event, no field name seen in events, no
+  facet value. A model that has read attacker text never writes a query, and the one that writes
+  queries has read none.
+- **What comes back** is checked before it is used (`parse_query_reply`): an allowlisted index,
+  a query that passes what a typed one passes, naming only fields from the catalogue (plus
+  `http.request.headers.*` on the decoy index), a period as an amount of minutes, hours or days.
+  Then it is run once for its
+  count. A reply that fails a check, or a query Quickwit refuses, goes back to the model once with
+  the reason. The query can only read, through the same client as every other search.
+- **A query only selects.** It cannot count or rank. Asked "which source sent the most requests",
+  the model is told to select the events to be counted and to point at the Facets panel and the
+  Sources view, which do the counting.
+- **It can be wrong.** A query that parses can still miss the question: a value spelled as the
+  model guessed, a tokenized field treated as exact. The query is always shown and editable, and
+  the count is the first thing to look at.
+
+**Analyse this event (Search, Hunts).** An open row has a button that sends that event to the
+model and shows its reading in the row: what the event is, who is most likely behind it (`actor`,
+`unclear` unless the facts say), a confidence, up to three next steps and saved hunts worth
+running.
+
+- **What is sent.** Up to 80 leaf fields of the event, each value cut to 600 characters and the
+  whole event to 16,000; one-line summaries of up to eight events of the same source on each side
+  of it, from all three logs (the Tripwires context); the bait placements the event used, by name;
+  the titles of the saved hunts. Bait secrets are replaced by `[bait]` and the sensors' own
+  addresses by `[sensor]` in every string, the event's destination address included. The row says
+  how much was sent.
+- **Hostile input.** As for the Overview: the reply is parsed against its schema again
+  (`parse_event_reply`), hunts are named by id only, and every word is shown as text. An event that
+  talks the model into something can make this one reading wrong and nothing else.
+- **The event is the browser's copy** of a hit, posted back, because events have no id common to
+  the three logs. The endpoint therefore sends what its caller gives it, which is someone who can
+  already read every event; it is bounded and redacted as above either way.
+- A reading is kept for 30 minutes (64 events); a failure is not kept.
+
+## Daily report
+
+Everything else in the console is for its operator. The Report view is the one answer meant to
+leave: for defenders elsewhere, and as Markdown for the agents that write their detections. It
+covers one UTC day (the last finished one by default; the running day is marked incomplete) and is
+built on request from what Quickwit holds, so any day still indexed can be asked for again.
+
+What is in it, for the sources that scored `strong` or `likely` (at most 25, by score):
+
+- **Sources**: address, country and network, score and band, first and last seen, surfaces touched,
+  how many sensors it reached, the signals it fired with their counts and timings, the bait it used
+  as kinds and surface pairs (`web->ssh`) with the fastest serve-to-use time, and its fingerprints.
+- **Behaviours**: every signal a listed source fired, with what it is and how to look for it in
+  other logs (`report.DETECT`: where to look, the pattern with the thresholds `scoring.py` uses,
+  and what makes it wrong). This is the part meant to become detections.
+- **Client fingerprints**: JA4, JA3, HASSH, SSH banners, user agents, MCP client names and the LLM
+  model names asked for, most shared first.
+- Limits (a score is not attribution; an address is a lead with an expiry) and what was left out.
+
+**It does not describe the fleet.** A reader who knew what the decoys serve could tell a sensor
+from a real host, so `report.py` builds each entry by naming what goes in; nothing reaches the
+report by not being removed.
+
+- Sensors are a count. Their ids, addresses and host names are in no field, a TLS SNI is not a
+  fingerprint here, and a source that is a sensor's own address is not listed.
+- Bait is a kind and a pair of surfaces. No token, placement, decoy path or tool name.
+- Nothing typed at a decoy: no credential, command, path, body or prompt. Part of that is other
+  people's: the passwords tried over SSH are often somebody's real ones.
+- A signal carries the detail keys on `ALLOWED_DETAIL` and never its evidence lines.
+- Every attacker-chosen string has bait secrets and sensor addresses replaced, as for the model.
+
+**Its readers include language models**, and a user agent can be written for them. In the Markdown
+every attacker-chosen value is in a code span it cannot close (backticks, pipes and line breaks are
+replaced), the preamble says a code span is data, and no such value is a heading, a link or a
+line of its own. The page never renders the Markdown; it copies or downloads it.
+
+The report is not published anywhere by the console: it is behind the same sign-in as everything
+else, and a person decides where a day's file goes.
+
+## Sensor integrity and alarms
+
+`GET /api/v1/health` and the Overview panel of that name show two things the console cannot
+work out from events, both read from `HEALTH_FILE` (`health.py`):
+
+- **Alarms.** Every Deckhead CloudWatch alarm and its state. The two credential tripwires are
+  always listed; the pipeline alarms only when they are not `OK`. A tripwire watches CloudTrail
+  for the sensor role being used in a way no sensor uses it, from outside the sensors.
+- **What each sensor reports about itself.** Hashes of its firewall rules, running images,
+  bundle, configuration, units, accounts and ways in, its listening ports and whether an SSH
+  server runs. A sensor is `changed` when its report differs from its own baseline, `stale`
+  after 20 minutes without one, `invalid` when the report is not in the expected shape.
+  Sensors must also agree with each other on the bundle, the listening ports and SSH.
+  A new kernel on its own, on a sensor that has booted since its baseline, is not a change:
+  sensors install their own updates and reboot. It is noted in the row and the sensor stays
+  `unchanged`.
+
+A firing alarm and a changed or invalid sensor are findings in the Signals panel. A tripwire
+ranks above everything else there: it is the one signal a taken-over sensor cannot forge.
+
+A report is written by a sensor, which is attacker-facing. `health.py` checks every field
+against a shape (a 64-digit hash, a port list, a boolean, a short plain word, a timestamp),
+drops everything else and marks the sensor `invalid`. A report under one sensor's prefix that
+names another sensor is invalid. The collector caps a report at 16 KiB and the file at 512 KiB.
 
 ## A sensor's own traffic
 
@@ -283,7 +403,7 @@ remove the sensor's real address or the sender's own flows towards it (rule 4), 
 nothing for an address that ever completed a connection to cowrie or the decoy (rule 3). Hiding
 an address would take forged tunnel traffic that also pushes the real address out of the sensor's
 50 busiest destinations, for a source that only ever scanned. As deployed, such packets do not
-arrive: the sensors' cloud firewalls (`terraform/modules/sensor-digitalocean`, `sensor-linode`)
+arrive: the sensors' cloud firewalls (`terraform/modules/sensor-digitalocean`, `sensor-linode`, `sensor-aws`)
 admit the honeypot TCP ports and ICMP and nothing else, so no GRE, IP-in-IP or UDP-encapsulated
 packet reaches the interface Suricata listens on. The gap opens only if those firewalls are
 widened to another protocol.
@@ -408,7 +528,7 @@ How it is built and bounded:
   unlocated sources still appears in `asns`, with `countries: []`.
 - **`sensors`**: every configured sensor and every sensor that sent events. Its position is its
   provider region's city, from a static table keyed on the sensor id (`do-nyc3-01` -> New York);
-  `provider` is `digitalocean` or `linode` (or the id's first segment when it is neither); an
+  `provider` is `digitalocean`, `linode` or `aws` (or the id's first segment when it is none of them); an
   unknown region gives `lat: null, lon: null`, never a guess.
 - **`hosting`** is true for about 60 curated AS numbers (large clouds, VPS and server hosters, two
   AI vendors, a few scanning organisations) in `geodata.py`. The list is incomplete by design: an
@@ -436,7 +556,7 @@ looked up as its IPv4 address.
 
 Static tables in `geodata.py`: country names and label points are generated from Natural Earth
 10m admin-0 (public domain); region positions are city points from Natural Earth populated places,
-for the region slugs DigitalOcean and Linode list.
+for the region slugs DigitalOcean and Linode list and for 29 AWS regions.
 
 ## Quickwit mappings the console depends on
 
@@ -502,8 +622,13 @@ one) is accepted and answered in milliseconds; a rejected query is quoted back i
   must match a strict pattern. A test asserts that a full pass over every endpoint produces only
   those request shapes.
 - **One optional outbound connection.** Only when `ANALYST_*` is set, and only to that endpoint:
-  the Overview's findings go to a model and its reading comes back as text. What is sent, what is
-  withheld and why a hostile event cannot use the model against the analyst is under "Signals".
+  the Overview's findings, an event the analyst picked, or a question the analyst typed go to a
+  model, and a reading (text) or a query (checked, read-only, shown) comes back. What is sent,
+  what is withheld and why a hostile event cannot use the model against the analyst is under
+  "Signals".
+- **One answer written to be shared.** The daily report is built from an allowlist so that it
+  names no sensor, no bait and nothing typed at a decoy, and so that an attacker's string cannot
+  act as Markdown in it ("Daily report"). The console sends it nowhere.
 - **Event data is hostile.** Every string in an event was chosen by an attacker. The front end
   never parses a string as markup: `static/js/dom.js` builds nodes with `textContent` and an
   attribute blocklist, and `link()` only produces in-app hash routes or `https:` URLs.
@@ -578,7 +703,7 @@ with `dom.js` helpers, check `ctx.alive()` after every `await`, keep state in th
 `navigate()`. If it needs data, add a method to `Service`, a route in `main.py`, and tests for the
 endpoint and its validation.
 
-**Front-end rules** (same as walter): animate only `transform` and `opacity`; no
+**Front-end rules**: animate only `transform` and `opacity`; no
 `backdrop-filter`, no animated `box-shadow` or `filter`; honour `prefers-reduced-motion`; nothing
 polls or animates while the tab is hidden; rebuild DOM only when the data changed. Colours: cyan,
 magenta and purple identify cowrie, decoy and suricata everywhere; green, yellow and red are
