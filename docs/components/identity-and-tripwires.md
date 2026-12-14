@@ -166,7 +166,11 @@ output: the address the sensor's outbound connections come from. On
 DigitalOcean that is the droplet's own address even when a reserved IP is
 attached; on Linode and AWS a reserved address is the instance's own. During
 a rebuild the new sensor's address is added in the same apply that creates
-it, before its first sign-in.
+it, but only once the instance exists, because the address is not known
+before. A sensor therefore does not sign in until it has been up for
+`sensor_first_sign_in_after_seconds` (120 by default). Without that wait a new
+droplet signs in about ten seconds after it is created, ahead of the update,
+and the alarm reports its own first sign-in.
 
 Limits, which are deliberate and worth knowing:
 

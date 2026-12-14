@@ -263,7 +263,27 @@ call, its time and the address it came from.
   address that no sensor has. They were copied off a sensor, or out of the
   fleet state or an instance's user data.
 
-Either way, assume a sensor's key is in someone else's hands:
+One case is not an attack. If `origin` fires within a minute or two of a
+deploy that created sensors, compare the address in each message with the
+addresses the rule accepts now, which after the apply are the new sensors':
+`aws events describe-rule --name deckhead-sensor-credentials-origin --query EventPattern --output text`.
+(Not the fleet's `sensors` output: for a droplet with a reserved IP that is
+the reserved address, and sign-ins come from the droplet's own.) If every
+event came from an address in that list, a new sensor signed in before the
+apply had added its address: nothing was stolen and nothing needs replacing.
+The alarm clears 24 hours after the last event. Then look at the deploy:
+
+- **Its apply job failed.** A failed fleet apply does not reach the rule. The
+  cleanup step that follows updates it, but if that step failed as well the
+  rule still lists the old sensors' addresses, and the new sensors set the
+  alarm off again every time they sign in. Run the deploy again on `main`
+  (`gh workflow run deploy.yml --ref main`); when nothing else is wrong it
+  changes only the rule. Run the comparison above again afterwards.
+- **It succeeded.** The sensors signed in faster than the apply reached the
+  rule. The first-boot wait (`sensor_first_sign_in_after_seconds`) exists to
+  prevent this; raise it.
+
+Otherwise, assume a sensor's key is in someone else's hands:
 
 1. Look at the event: the message on the alerts topic, or CloudTrail's event
    history filtered by event name. Note the source address and time.

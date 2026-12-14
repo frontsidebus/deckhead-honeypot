@@ -140,6 +140,8 @@ module "cloudinit" {
   # A null argument keeps the module's pinned default.
   signing_helper_version = var.signing_helper_version
   signing_helper_sha256  = var.signing_helper_sha256
+
+  first_sign_in_after_seconds = var.sensor_first_sign_in_after_seconds
 }
 
 # --- Scheduled rebuild ------------------------------------------------------

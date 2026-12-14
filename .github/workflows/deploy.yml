@@ -128,7 +128,7 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -195,7 +195,7 @@ jobs:
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
           terraform_wrapper: false
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: ${{ vars.AWS_APPLY_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
@@ -222,8 +222,12 @@ jobs:
       # in between, the old sensors keep running and billing next to the new
       # ones. Applying only the sensor modules finishes the replacement
       # whatever else is wrong. The job still fails: this is cleanup, not a fix.
+      # The tripwire module is applied with them: the new sensors have new
+      # addresses, and its `origin` rule has to list those before the sensors
+      # first sign in, or the alarm goes off.
       # scripts/sensor-targets.sh lists the fleet's sensor_<provider> modules
-      # and fails if it finds none, so this can never become a full apply.
+      # and the tripwire, and fails if it finds no sensor module, so this can
+      # never become a full apply.
       - name: finish sensor replacement after a failed fleet apply
         if: failure() && steps.fleet.conclusion == 'failure'
         env:

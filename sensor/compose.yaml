@@ -34,7 +34,7 @@ x-hardening: &hardening
 services:
   cowrie:
     <<: *hardening
-    image: cowrie/cowrie:3.1.7@sha256:e7c4b4fe5fbb874e682c6c0c7a1daf1c3183c622d5cc2d281f453c1c4d9f97ac
+    image: cowrie/cowrie:3.1.11@sha256:062e773fdf1ad14ccc009126d1f777881164ed5c8f3f1a6832b345ba2d62894c
     user: "999:999"
     # Docker's default bridge on purpose: it has no embedded DNS server, so
     # a container has no resolver that is exempt from the host firewall.
@@ -204,7 +204,7 @@ services:
 
   vector:
     <<: *hardening
-    image: timberio/vector:0.62.0-alpine@sha256:149c77c09aabf16a3aa543abf9cea2e2152c1d9a7d4a45669fe7ad05f4ed8b27
+    image: timberio/vector:0.63.0-alpine@sha256:de96ff111a4a060b655d75d0d2a3ced2e6d8c83399803b726e4800fc2a1dd343
     user: "871:871"
     # Host network: egress is then matched by uid in the host firewall, and
     # the signing helper on 127.0.0.1:9911 is reachable. Bridge containers

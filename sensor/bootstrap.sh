@@ -27,7 +27,7 @@ UID_SURICATA=998
 DOCKER_KEY_FPR=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
 
 # The same strings as in compose.yaml; sensor/tests checks they match.
-COWRIE_IMAGE='cowrie/cowrie:3.1.7@sha256:e7c4b4fe5fbb874e682c6c0c7a1daf1c3183c622d5cc2d281f453c1c4d9f97ac'
+COWRIE_IMAGE='cowrie/cowrie:3.1.11@sha256:062e773fdf1ad14ccc009126d1f777881164ed5c8f3f1a6832b345ba2d62894c'
 SURICATA_IMAGE='jasonish/suricata:8.0.8@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3'
 
 log() { printf 'deckhead-bootstrap: %s\n' "$*"; }

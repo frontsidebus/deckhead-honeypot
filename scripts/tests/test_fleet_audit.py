@@ -367,7 +367,8 @@ def test_the_deploy_workflow_finishes_a_replacement_it_could_not_complete():
         run += " " + subprocess.run(["bash", str(SCRIPTS / "sensor-targets.sh")], capture_output=True, text=True, check=True).stdout
     targets = set(t for t in run.split() if t.startswith("-target="))
     assert {"-target=module.sensor_digitalocean", "-target=module.sensor_linode", "-target=module.sensor_aws"} <= targets, "every provider the audit knows is cleaned up"
-    assert all(t.startswith("-target=module.sensor_") for t in targets), "sensor modules only: this is cleanup, not a deploy"
+    assert "-target=module.tripwire" in targets, "the origin rule gets the new sensors' addresses before they sign in"
+    assert all(t.startswith("-target=module.sensor_") or t == "-target=module.tripwire" for t in targets), "sensor modules and their tripwire only: this is cleanup, not a deploy"
     audit = yaml.safe_load((SCRIPTS.parent / ".github/workflows/fleet-audit.yml").read_text())
     assert audit["concurrency"] == {"group": "fleet-audit", "cancel-in-progress": False}, "never queues in the deploy group"
     assert audit["permissions"] == {"contents": "read"}

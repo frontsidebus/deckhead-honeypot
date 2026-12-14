@@ -228,6 +228,7 @@ people use: `dns_records` (`make dns`), `mgmt_instance_id`, `mgmt_public_ip`,
 | `sensor_cn_pattern` | `*-*-*` | Pattern a certificate's common name must match before the sensor role can be assumed. A bare wildcard is refused. | default |
 | `digitalocean_ssh_key_ids` | `[]` | DigitalOcean SSH key ids to register on droplets. Their only purpose is to stop DigitalOcean emailing a root password to the account owner. They grant no access. | default |
 | `aws_sensor_vpc_cidr` | `10.90.0.0/24` | IPv4 range of the VPC that AWS sensors are put in (one VPC per region that has a sensor). Must be inside `10.0.0.0/8`, from /16 to /28. **Changing it replaces the VPC and every AWS sensor.** | default |
+| `sensor_first_sign_in_after_seconds` | `120` | How long a new sensor has been up before its first sign-in to AWS, so that the apply has added its address to the `origin` tripwire first. 0 to 900; 0 turns the wait off. Changing it changes user data and replaces every sensor. | default |
 | `signing_helper_version` | `null` | Release of `aws_signing_helper` installed on sensors. Null keeps the pinned default (`1.8.6`). Changing it changes user data and replaces every sensor. | default |
 | `signing_helper_sha256` | `null` | sha256 of that release's x86-64 Linux binary. Change together with the version. | default |
 | `bundle_python` | `python3` | Python 3 interpreter used to build the sensor bundle. | default |

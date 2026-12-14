@@ -48,7 +48,7 @@ def test_every_provider_has_a_sensor_module_that_the_cleanup_step_targets() -> N
             assert re.search(r"^\s+%s\s+=" % arg, block.group(1), re.M), (provider, arg)
         assert "user_data      = module.cloudinit[each.key].user_data" in block.group(1)
     r = subprocess.run(["bash", str(REPO / "scripts/sensor-targets.sh")], capture_output=True, text=True, check=True)
-    assert r.stdout.split() == sorted(f"-target=module.sensor_{p}" for p in providers)
+    assert r.stdout.split() == sorted(f"-target=module.sensor_{p}" for p in providers) + ["-target=module.tripwire"]
 
 
 def test_the_stack_reports_and_watches_sensors_of_every_provider() -> None:
