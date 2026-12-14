@@ -146,6 +146,17 @@ variable "signing_helper_sha256" {
   default     = null
 }
 
+variable "sensor_first_sign_in_after_seconds" {
+  description = "How long a new sensor has to have been up before it signs in to AWS for the first time. It gives the apply time to add the sensor's address to the origin tripwire, which it can only do once the instance exists; a sign-in before that is reported as a stolen certificate. Raise it if a rebuild still sets the alarm off (a fleet large enough that Terraform creates it in several rounds). Changing it changes user data and replaces every sensor."
+  type        = number
+  default     = 120
+
+  validation {
+    condition     = var.sensor_first_sign_in_after_seconds >= 0 && var.sensor_first_sign_in_after_seconds <= 900 && var.sensor_first_sign_in_after_seconds == floor(var.sensor_first_sign_in_after_seconds)
+    error_message = "sensor_first_sign_in_after_seconds must be a whole number of seconds from 0 to 900."
+  }
+}
+
 variable "digitalocean_ssh_key_ids" {
   description = "DigitalOcean SSH key ids to register on droplets, which stops DigitalOcean emailing a root password. They grant no access: sshd is masked unless admin SSH is configured."
   type        = list(string)

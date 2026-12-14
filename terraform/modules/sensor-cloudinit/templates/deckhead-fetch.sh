@@ -1,5 +1,5 @@
 #!/bin/bash
-# shellcheck disable=SC2154  # helper_version, helper_sha256: Terraform templatefile()
+# shellcheck disable=SC2154  # helper_version, helper_sha256, sign_in_after_seconds: Terraform templatefile()
 # First-boot fetch. Fails closed: nothing from the bundle runs unless the
 # helper and the bundle both match their pinned sha256.
 set -euo pipefail
@@ -15,6 +15,12 @@ fetch() { curl -fsS --proto '=https' --tlsv1.2 --retry 8 --retry-all-errors --re
 fetch -o "$work/helper" "https://rolesanywhere.amazonaws.com/releases/${helper_version}/X86_64/Linux/Amzn2023/aws_signing_helper"
 echo "${helper_sha256}  $work/helper" | sha256sum -c --quiet -
 install -o root -g root -m 0755 "$work/helper" "$helper"
+
+# No sign-in until the host has been up for a while. The apply that created
+# this sensor adds its address to the origin tripwire only after the instance
+# exists, and a sign-in that gets there first is reported as a stolen
+# certificate. Counted from boot, so a slow download uses the time up.
+while (( $(cut -d. -f1 /proc/uptime) < ${sign_in_after_seconds} )); do sleep 5; done
 
 # Temporary credentials go from the helper to curl through pipes, never argv.
 "$helper" credential-process --certificate "$pki/sensor.crt" --private-key "$pki/sensor.key" \

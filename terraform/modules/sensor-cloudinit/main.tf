@@ -37,6 +37,8 @@ locals {
   fetch_script = templatefile("${path.module}/templates/deckhead-fetch.sh", {
     helper_version = var.signing_helper_version
     helper_sha256  = var.signing_helper_sha256
+
+    sign_in_after_seconds = var.first_sign_in_after_seconds
   })
 
   admin_enabled = var.admin_ssh_port != null

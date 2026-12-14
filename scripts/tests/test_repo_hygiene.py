@@ -290,8 +290,9 @@ def test_sensor_targets_lists_the_fleet_s_sensor_modules_and_refuses_an_empty_li
     r = subprocess.run(["bash", str(script)], capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     targets = r.stdout.split()
-    assert targets == ["-target=module.sensor_aws", "-target=module.sensor_digitalocean", "-target=module.sensor_linode"]
-    assert all(re.fullmatch(r"-target=module\.sensor_[a-z0-9_]+", t) for t in targets) and targets == sorted(targets)
+    # The tripwire comes last: its origin rule lists the sensors' addresses, which a replacement changes.
+    assert targets == ["-target=module.sensor_aws", "-target=module.sensor_digitalocean", "-target=module.sensor_linode", "-target=module.tripwire"]
+    assert all(re.fullmatch(r"-target=module\.sensor_[a-z0-9_]+", t) for t in targets[:-1]) and targets[:-1] == sorted(targets[:-1])
 
     (tmp_path / "main.tf").write_text(
         'module "identity" {\n}\nmodule "sensor_aws" {\n  source = "x"\n}\n# module "sensor_commented" {\n'
@@ -302,7 +303,8 @@ def test_sensor_targets_lists_the_fleet_s_sensor_modules_and_refuses_an_empty_li
 
     empty = tmp_path / "empty"
     empty.mkdir()
-    (empty / "main.tf").write_text('module "identity" {\n}\n')
+    # A tripwire with no sensor module is still nothing to finish.
+    (empty / "main.tf").write_text('module "identity" {\n}\nmodule "tripwire" {\n}\n')
     for d in (empty, tmp_path / "missing"):
         r = subprocess.run(["bash", str(script), str(d)], capture_output=True, text=True)
         assert r.returncode == 1 and r.stdout == "" and "no module" in r.stderr

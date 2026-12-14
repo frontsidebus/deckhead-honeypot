@@ -185,6 +185,18 @@ variable "signing_helper_sha256" {
   }
 }
 
+variable "first_sign_in_after_seconds" {
+  description = "A new sensor makes its first Roles Anywhere sign-in only once it has been up this long. The apply that creates a sensor adds its address to the origin tripwire after the instance exists (on DigitalOcean after the reserved IPs are assigned as well, about 15 s), and a sign-in before that raises the alarm. 0 turns the wait off."
+  type        = number
+  nullable    = false
+  default     = 120
+
+  validation {
+    condition     = var.first_sign_in_after_seconds >= 0 && var.first_sign_in_after_seconds <= 900 && var.first_sign_in_after_seconds == floor(var.first_sign_in_after_seconds)
+    error_message = "first_sign_in_after_seconds must be a whole number of seconds from 0 to 900."
+  }
+}
+
 variable "max_user_data_bytes" {
   description = "Upper bound on the rendered user_data. Linode rejects metadata user data over 16 KiB, and so does EC2."
   type        = number

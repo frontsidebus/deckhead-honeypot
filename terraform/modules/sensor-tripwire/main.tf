@@ -25,7 +25,10 @@
 #   - Both need a CloudTrail trail that logs management events in this
 #     account. This module does not create one.
 #   - During a rebuild the new sensor's address is added to `origin` in the
-#     same apply that creates it, minutes before its first sign-in.
+#     same apply that creates it, after the instance exists. A sensor that
+#     signed in at once would be seconds ahead of that and set the alarm
+#     off, so the first-boot script waits (modules/sensor-cloudinit,
+#     first_sign_in_after_seconds).
 
 locals {
   # arn:aws:iam::<account>:role/<name>  ->  arn:aws:sts::<account>:assumed-role/<name>/

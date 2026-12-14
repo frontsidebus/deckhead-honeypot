@@ -125,6 +125,59 @@ run "fetch_script_fails_closed_and_is_pinned" {
   }
 }
 
+# A new sensor that signed in at once would be ahead of the apply that adds
+# its address to the origin tripwire, and would be reported as a stolen
+# certificate (seen on the first rebuild after the tripwires existed).
+run "the_first_sign_in_waits_until_the_sensor_has_been_up_a_while" {
+  command = apply
+
+  module {
+    source = "../../modules/sensor-cloudinit"
+  }
+
+  assert {
+    condition     = strcontains(one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-fetch"]), "\nwhile (( $(cut -d. -f1 /proc/uptime) < 120 )); do sleep 5; done\n")
+    error_message = "The fetch script must wait for 120 s of uptime."
+  }
+
+  assert {
+    # The script signs in in one place, and the wait is before it.
+    condition     = !strcontains(split("/proc/uptime", one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-fetch"]))[0], "credential-process") && length(split("credential-process", split("/proc/uptime", one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-fetch"]))[1])) == 2
+    error_message = "The wait must come before the only place the signing helper is run."
+  }
+}
+
+run "the_wait_can_be_changed_and_turned_off" {
+  command = apply
+
+  module {
+    source = "../../modules/sensor-cloudinit"
+  }
+
+  variables {
+    first_sign_in_after_seconds = 0
+  }
+
+  assert {
+    condition     = strcontains(one([for f in yamldecode(nonsensitive(output.user_data)).write_files : f.content if f.path == "/usr/local/sbin/deckhead-fetch"]), "/proc/uptime) < 0 ));")
+    error_message = "first_sign_in_after_seconds = 0 must render a wait that ends at once."
+  }
+}
+
+run "a_wait_longer_than_a_quarter_of_an_hour_is_refused" {
+  command = plan
+
+  module {
+    source = "../../modules/sensor-cloudinit"
+  }
+
+  variables {
+    first_sign_in_after_seconds = 901
+  }
+
+  expect_failures = [var.first_sign_in_after_seconds]
+}
+
 run "admin_ssh_needs_keys" {
   command = plan
 

@@ -107,11 +107,15 @@ environment, so it waits for a required reviewer.
    fleet.
 2. Assumes the **apply role** through OIDC.
 3. Applies core, then fleet.
-4. **If the fleet apply fails**, applies only the sensor modules
-   (`scripts/sensor-targets.sh` supplies the `-target` list). A sensor is
-   replaced by creating the new one first; if something unrelated fails in
-   between, this finishes the replacement so that old sensors do not keep
-   running beside new ones. The job still fails.
+4. **If the fleet apply fails**, applies only the sensor modules and the
+   tripwire module (`scripts/sensor-targets.sh` supplies the `-target`
+   list). A sensor is replaced by creating the new one first; if something
+   unrelated fails in between, this finishes the replacement so that old
+   sensors do not keep running beside new ones. The tripwire is included
+   because its `origin` rule must list the new sensors' addresses before
+   they first sign in. The job still fails. If this step fails too, the
+   rule may still hold the old addresses: run the deploy again on `main`
+   (see "A tripwire fired" in the operations runbook).
 5. Runs `scripts/mgmt-sync.sh`, so that the management node picks up a new
    bundle.
 6. Writes the DNS records to the summary.

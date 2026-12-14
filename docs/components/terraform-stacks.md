@@ -164,9 +164,10 @@ How the pieces connect:
   id is the rebuild token; each sensor module replaces its instance when the
   token changes.
 - **Module naming.** Modules that create sensor hosts are named
-  `sensor_<provider>`. `scripts/sensor-targets.sh` lists them, and the
-  deploy workflow uses that list to finish a half-done replacement. The AWS
-  network module is deliberately named differently.
+  `sensor_<provider>`. `scripts/sensor-targets.sh` lists them, followed by
+  the `tripwire` module, and the deploy workflow uses that list to finish a
+  half-done replacement. The AWS network module is deliberately named
+  differently.
 - **Providers.** DigitalOcean and Linode tokens come from the environment
   (`DIGITALOCEAN_TOKEN`, `LINODE_TOKEN`). A provider with no sensors makes
   no API call, so its token may be unset.
