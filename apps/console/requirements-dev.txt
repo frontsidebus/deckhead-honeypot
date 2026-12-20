@@ -1,9 +1,9 @@
 # Test dependencies. The runtime pins come from requirements.txt (hashes are not enforced here so the
 # same file works on glibc and musl): pip install -r requirements-dev.txt
 starlette==1.10.0
-uvicorn==0.56.0
+uvicorn==0.58.0
 httpx==0.29.0
-PyYAML==6.0.4
+PyYAML==6.0.5
 anyio==4.16.0
 certifi==2026.11.20
 click==8.5.1
