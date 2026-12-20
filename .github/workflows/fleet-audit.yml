@@ -50,7 +50,7 @@ jobs:
       # so a manual run from another branch gets no session: the step is
       # allowed to fail, and the script then skips AWS when no AWS sensor is
       # configured and fails when one is.
-      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
+      - uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
         continue-on-error: true
         with:
           role-to-assume: ${{ vars.AWS_PLAN_ROLE_ARN }}
