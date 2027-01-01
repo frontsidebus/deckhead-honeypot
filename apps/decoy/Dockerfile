@@ -6,7 +6,7 @@
 # no-new-privileges. The only path it writes is DECOY_LOG_PATH, which must be a
 # volume writable by uid 10001.
 
-FROM python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e AS build
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b AS build
 
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1
 RUN python -m venv /venv
@@ -20,7 +20,7 @@ COPY apps/decoy/app/ /app/app/
 # The root filesystem is read-only at run time, so compile bytecode now.
 RUN /venv/bin/python -m compileall -q /app /venv/lib
 
-FROM python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
+FROM python:3.15-alpine@sha256:13776e2caf0d34b5e76aedb7cec8682d4912b694e2cfda15ec7391124c1d211b
 
 ENV PYTHONPATH=/app \
     PYTHONDONTWRITEBYTECODE=1 \
