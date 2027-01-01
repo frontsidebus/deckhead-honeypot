@@ -34,7 +34,7 @@ x-hardening: &hardening
 services:
   cowrie:
     <<: *hardening
-    image: cowrie/cowrie:3.1.11@sha256:062e773fdf1ad14ccc009126d1f777881164ed5c8f3f1a6832b345ba2d62894c
+    image: cowrie/cowrie:3.1.14@sha256:0e3237cd74b5f838b0e5ca7fbd12eb9667592b50ae66317f55d3a18227baea9e
     user: "999:999"
     # Docker's default bridge on purpose: it has no embedded DNS server, so
     # a container has no resolver that is exempt from the host firewall.
@@ -122,7 +122,7 @@ services:
       start_period: 30s
 
   suricata:
-    image: jasonish/suricata:8.0.8@sha256:d5a3a1785299ab40918d465e54fedf8e3afeeedba76bb64b0cc74dbc20bda2c3
+    image: jasonish/suricata:8.0.9@sha256:d9c4e269b2b461f7dad9a4a69ca5d94e41abaa05524e48e2aac3f837b1a169e4
     restart: unless-stopped
     logging: *logging
     network_mode: host
@@ -204,7 +204,7 @@ services:
 
   vector:
     <<: *hardening
-    image: timberio/vector:0.63.0-alpine@sha256:de96ff111a4a060b655d75d0d2a3ced2e6d8c83399803b726e4800fc2a1dd343
+    image: timberio/vector:0.64.0-alpine@sha256:27d3b143120b514d456d5bb0efbce544971321cbefe158c57995506fe45608c7
     user: "871:871"
     # Host network: egress is then matched by uid in the host firewall, and
     # the signing helper on 127.0.0.1:9911 is reachable. Bridge containers
